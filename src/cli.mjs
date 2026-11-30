@@ -55,6 +55,8 @@ export async function runCli(argv) {
     case 'state': return stateCmd(f, cfg);
     case 'payoffs': return payoffsCmd(f, cfg);
     case 'patch': return patchCmd(f, cfg);
+    case 'impact': return impactCmd(f, cfg);
+    case 'search': return searchCmd(f, cfg);
     case 'health': return healthCmd(f, cfg);
     case 'simulate': return simulateCmd(f, cfg);
     case 'clone': return cloneCmd(f, cfg);
@@ -878,10 +880,15 @@ async function alterCmd(f) {
 }
 
 async function stateCmd(f) {
-  const { loadCanonicalState, commitStateChange, loadStateCommits, reviewStateCommit, rollbackStateCommit, syncQualityV2ToLedger } = await import('./quality_v2.mjs');
+  const { loadCanonicalState, getCanonicalStateAsOf, commitStateChange, loadStateCommits, reviewStateCommit, rollbackStateCommit, syncQualityV2ToLedger } = await import('./quality_v2.mjs');
   const b = getBook(f.book || f._[1]);
   if (!b) { console.log(c.red('请通过 --book <书名/slug> 指定书籍')); process.exitCode = 1; return; }
   const sub = f._[0] || 'show';
+  if (sub === 'asof') {
+    const ch = Number(f.ch || f.chapter || f._[2] || 0);
+    console.log(JSON.stringify(getCanonicalStateAsOf(b.dir, ch), null, 2));
+    return;
+  }
   if (sub === 'commits') {
     console.log(JSON.stringify(loadStateCommits(b.dir).slice(0, 20), null, 2));
     return;
@@ -914,10 +921,16 @@ async function stateCmd(f) {
 }
 
 async function payoffsCmd(f) {
-  const { loadPayoffLedger, addPayoffItem, updatePayoffItem, scanPayoffRisks, syncQualityV2ToLedger } = await import('./quality_v2.mjs');
+  const { loadPayoffLedger, addPayoffItem, updatePayoffItem, snoozePayoffItem, scanPayoffRisks, syncQualityV2ToLedger } = await import('./quality_v2.mjs');
   const b = getBook(f.book || f._[1]);
   if (!b) { console.log(c.red('请通过 --book <书名/slug> 指定书籍')); process.exitCode = 1; return; }
   const sub = f._[0] || 'list';
+  if (sub === 'snooze' && f.id) {
+    const item = snoozePayoffItem(b.dir, String(f.id), Number(f.by || f.delta || 1), Number(f.chapter || 0));
+    syncQualityV2ToLedger(b.dir);
+    console.log(c.yellow(`⏳ 已延后伏笔「${item.title}」回收窗口至第 ${item.expectedWindow.join('-')} 章`));
+    return;
+  }
   if (sub === 'add' && f.title) {
     const item = addPayoffItem(b.dir, {
       title: f.title,
@@ -966,6 +979,41 @@ async function patchCmd(f) {
     return;
   }
   console.log(JSON.stringify(loadRepairTasks(b.dir), null, 2));
+}
+
+async function impactCmd(f) {
+  const { scanDownstreamImpact, buildDownstreamFixPrompt } = await import('./impact.mjs');
+  const b = getBook(f.book || f._[0]);
+  if (!b) { console.log(c.red('用法：novel impact --book "书名" --ch 15 [--window 15] [--save] [--prompt]')); process.exitCode = 1; return; }
+  const ch = Number(f.ch || f.chapter || f._[1] || 0);
+  if (!ch) { console.log(c.red('请通过 --ch <章号> 指定要扫描下游冲突的章号')); process.exitCode = 1; return; }
+  const rep = scanDownstreamImpact(b, {
+    chapterNum: ch,
+    window: f.window != null ? Number(f.window) : 15,
+    saveReport: !!f.save,
+  });
+  if (!rep.ok) { console.log(c.red('✖ ' + rep.error)); process.exitCode = 1; return; }
+  if (f.json) { console.log(JSON.stringify(rep, null, 2)); return; }
+  if (f.prompt) { console.log(buildDownstreamFixPrompt(b, rep)); return; }
+  console.log('\n' + rep.markdownReport);
+  if (rep.savedFiles) console.log(c.green(`✔ 已落盘报告：${rep.savedFiles.markdown}`));
+}
+
+async function searchCmd(f) {
+  const { searchBookHistory } = await import('./temporal_rag.mjs');
+  const b = getBook(f.book || f._[0]);
+  const q = String(f.q || f.query || f._[1] || '').trim();
+  if (!b || !q) { console.log(c.red('用法：novel search --book "书名" --q "关键词" [--before 200] [--top 6]')); process.exitCode = 1; return; }
+  const before = f.before != null ? Number(f.before) : Infinity;
+  const res = searchBookHistory(b.dir, q, { beforeChapter: before, topK: Number(f.top || 6) });
+  if (f.json) { console.log(JSON.stringify(res, null, 2)); return; }
+  console.log(c.bold(`\n🧭 时序前文检索 · 《${b.title}》`) + c.gray(`（查询「${q}」｜截断 < ${res.beforeChapter ?? '全书'}｜已索引 ${res.indexedChapters} 章｜${res.elapsedMs}ms）\n`) + hr());
+  if (!res.hits.length) { console.log(c.gray('  未命中相关历史片段。')); return; }
+  for (const h of res.hits) {
+    console.log(`  ${c.cyan(`第 ${String(h.num).padStart(3, '0')} 章`)} 《${h.title}》 ${c.gray(`[score=${h.score} | 命中:${h.matchedTerms.join('、')}]`)}`);
+    console.log('    ' + h.excerpt.replace(/\r?\n+/g, ' ').slice(0, 140));
+  }
+  console.log('');
 }
 
 async function healthCmd(f) {

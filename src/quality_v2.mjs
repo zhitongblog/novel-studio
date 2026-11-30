@@ -77,6 +77,45 @@ export function saveCanonicalState(bookDir, state) {
   return state;
 }
 
+// 按章切片的人物/世界观状态视图（Pagekin 启发：回改第 N 章时严格只看 <= N 章的状态，杜绝剧透穿帮）
+export function getCanonicalStateAsOf(bookDir, asOfChapter) {
+  const cap = Number(asOfChapter);
+  if (!cap || cap < 1) return loadCanonicalState(bookDir);
+  const commits = loadStateCommits(bookDir)
+    .filter(c => c && c.status === 'committed')
+    .filter(c => c.sourceChapter == null || Number(c.sourceChapter) <= cap)
+    .sort((a, b) => {
+      const ca = a.sourceChapter == null ? 0 : Number(a.sourceChapter);
+      const cb = b.sourceChapter == null ? 0 : Number(b.sourceChapter);
+      if (ca !== cb) return ca - cb;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+
+  // 若历史 commits 尚无分章记录，安全回退到完整状态
+  if (!commits.length) return loadCanonicalState(bookDir);
+
+  const state = {
+    book_contract: {},
+    world: {},
+    character_runtime: {},
+    narrative: {},
+    timeline: {},
+  };
+  for (const c of commits) {
+    if (!STATE_LAYERS.includes(c.layer)) continue;
+    const patch = c.patch && typeof c.patch === 'object' ? c.patch : {};
+    if (c.scopeKey) {
+      const prev = state[c.layer][c.scopeKey];
+      state[c.layer][c.scopeKey] = (prev && typeof prev === 'object' && !Array.isArray(prev))
+        ? { ...prev, ...patch }
+        : patch;
+    } else {
+      state[c.layer] = { ...state[c.layer], ...patch };
+    }
+  }
+  return state;
+}
+
 export function loadStateCommits(bookDir) {
   const p = path.join(studioDir(bookDir), 'state_commits.json');
   const list = readJsonOr(p, []);
@@ -257,6 +296,27 @@ export function updatePayoffItem(bookDir, id, patch) {
   return hit;
 }
 
+// 伏笔延后回收（延后 N 章，同步更新预期窗口并清除过期标记）
+export function snoozePayoffItem(bookDir, id, deltaChapters = 1, currentChapter = 0) {
+  const delta = Math.max(1, Number(deltaChapters) || 1);
+  const list = loadPayoffLedger(bookDir);
+  const hit = list.find(x => x.id === id || x.title === id);
+  if (!hit) throw new Error('找不到伏笔条目: ' + id);
+  if (Array.isArray(hit.expectedWindow) && hit.expectedWindow.length >= 2) {
+    hit.expectedWindow = [Number(hit.expectedWindow[0]) + delta, Number(hit.expectedWindow[1]) + delta];
+  } else {
+    const base = Math.max(Number(currentChapter) || 0, Number(hit.setupChapter) || 1);
+    hit.expectedWindow = [base + delta, base + delta + 5];
+  }
+  hit.snoozeCount = (Number(hit.snoozeCount) || 0) + 1;
+  if (currentChapter > 0 && currentChapter <= hit.expectedWindow[1]) {
+    hit.riskFlag = null;
+  }
+  hit.updatedAt = new Date().toISOString();
+  savePayoffLedger(bookDir, list);
+  return hit;
+}
+
 // 扫描逾期或超期未动静的伏笔
 export function scanPayoffRisks(bookDir, currentChapter = 0) {
   const list = loadPayoffLedger(bookDir);
@@ -292,15 +352,17 @@ export function scanPayoffRisks(bookDir, currentChapter = 0) {
 // 3. Context Assembly (生成前装弹 & 同步回 continuity_ledger.md 快照段)
 // ============================================================================
 
-export function assembleQualityV2Context(bookDir, { currentChapter = 0, maxChars = 3500 } = {}) {
-  const state = loadCanonicalState(bookDir);
+export function assembleQualityV2Context(bookDir, { currentChapter = 0, batchEndChapter = 0, asOfChapter = 0, maxChars = 3500 } = {}) {
+  const state = asOfChapter > 0 ? getCanonicalStateAsOf(bookDir, asOfChapter) : loadCanonicalState(bookDir);
   const payoffs = loadPayoffLedger(bookDir);
 
   const lines = [];
   const layerLabels = {
     book_contract: '【书契约与核心红线】',
     world: '【当前世界观与规则（已确立）】',
-    character_runtime: '【角色运行时状态（生死/境界/伤势/知情边界）】',
+    character_runtime: asOfChapter > 0
+      ? `【角色运行时状态（严格截断至第 ${asOfChapter} 章）】`
+      : '【角色运行时状态（生死/境界/伤势/知情边界）】',
     narrative: '【叙事约束与不可违反项】',
     timeline: '【关键时间线锚点】',
   };
@@ -318,10 +380,20 @@ export function assembleQualityV2Context(bookDir, { currentChapter = 0, maxChars
     lines.push('');
   }
 
+  const nextStart = currentChapter > 0 ? currentChapter + 1 : 0;
+  const nextEnd = batchEndChapter >= nextStart ? batchEndChapter : nextStart;
   const activePayoffs = payoffs
     .filter(p => p.state === 'setup' || p.state === 'pending_payoff')
-    .sort((a, b) => (b.importance || 3) - (a.importance || 3));
+    .filter(p => !(asOfChapter > 0 && p.setupChapter && Number(p.setupChapter) > asOfChapter))
+    .map(p => {
+      const w0 = Array.isArray(p.expectedWindow) && p.expectedWindow.length >= 2 ? Number(p.expectedWindow[0]) : 0;
+      const w1 = Array.isArray(p.expectedWindow) && p.expectedWindow.length >= 2 ? Number(p.expectedWindow[1]) : 0;
+      const isDueNow = Boolean(nextStart > 0 && w0 > 0 && w1 >= w0 && !(nextEnd < w0 || nextStart > w1));
+      return { ...p, isDueNow };
+    })
+    .sort((a, b) => (Number(b.isDueNow) - Number(a.isDueNow)) || (b.importance || 3) - (a.importance || 3));
 
+  const dueNowCount = activePayoffs.filter(p => p.isDueNow).length;
   if (activePayoffs.length > 0) {
     lines.push('【未回收伏笔账本（Payoff Ledger · 必读）】');
     for (const p of activePayoffs.slice(0, 15)) {
@@ -329,14 +401,15 @@ export function assembleQualityV2Context(bookDir, { currentChapter = 0, maxChars
       const winTag = Array.isArray(p.expectedWindow) && p.expectedWindow.length === 2
         ? `，期望第${p.expectedWindow[0]}-${p.expectedWindow[1]}章回收`
         : '';
+      const dueTag = p.isDueNow ? ' 🎯[本批到期必收]' : '';
       const riskTag = p.riskFlag ? ` ⚠️[${p.riskFlag}]` : '';
-      lines.push(`- [重要度★${p.importance || 3}｜${setupTag}${winTag}] **${p.title}**${riskTag}：${p.description || p.setupExcerpt || ''}`);
+      lines.push(`- [重要度★${p.importance || 3}｜${setupTag}${winTag}] **${p.title}**${dueTag}${riskTag}：${p.description || p.setupExcerpt || ''}`);
     }
     lines.push('');
   }
 
   const block = lines.join('\n').trim();
-  if (!block) return { promptBlock: '', filledLayers: 0, activePayoffs: 0 };
+  if (!block) return { promptBlock: '', filledLayers: 0, activePayoffs: 0, dueNowCount: 0 };
 
   const header = `## 🛡️ 长篇质量保障 v2（五层事实库 + 伏笔账本硬约束）\n`;
   const full = header + (block.length > maxChars ? block.slice(0, maxChars) + '\n…（已按预算截断）' : block);
@@ -344,6 +417,7 @@ export function assembleQualityV2Context(bookDir, { currentChapter = 0, maxChars
     promptBlock: full,
     filledLayers,
     activePayoffs: activePayoffs.length,
+    dueNowCount,
   };
 }
 

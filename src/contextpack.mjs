@@ -14,6 +14,7 @@ import { oralPromptSection } from './oralgate.mjs';
 import { hasStructure, splitLedger } from './ledgersnap.mjs';
 import { buildAlterPromptSection } from './alter.mjs';
 import { assembleQualityV2Context } from './quality_v2.mjs';
+import { retrieveTemporalContext } from './temporal_rag.mjs';
 
 function readOr(p, fallback = '') { try { return fs.readFileSync(p, 'utf8'); } catch { return fallback; } }
 function clip(s, max) { s = String(s || ''); return s.length > max ? s.slice(0, max) + `\n…（已截断，完整内容见文件，必要时自行读取）` : s; }
@@ -204,9 +205,20 @@ export function buildBatchPack(book, { count = 3, mode = 'continue' } = {}) {
 
   if (foreshadow) sections.push(`## 全书主线伏笔表\n${clip(foreshadow, 3000)}`);
 
-  // StoryAlter × Novel Studio 融合：注入五层事实库 + 结构化伏笔账本硬约束
-  const qv2 = assembleQualityV2Context(book.dir, { currentChapter: last.num });
+  // StoryAlter × Novel Studio 融合：注入五层事实库 + 结构化伏笔账本硬约束（高亮本批到期必收伏笔）
+  const qv2 = assembleQualityV2Context(book.dir, { currentChapter: last.num, batchEndChapter: lastNum });
   if (qv2.promptBlock) sections.push(qv2.promptBlock);
+
+  // 百万字级本地时序章节检索（严格截断于 nextNum 之前，防超长篇失忆且 0 剧透）
+  const rag = nextNum >= 10
+    ? retrieveTemporalContext(book.dir, {
+        beforeChapter: nextNum,
+        queryText: `${outline.text ? outline.text.slice(0, 2000) : ''}\n${last.tail || ''}`,
+        topK: 4,
+        maxChars: 1800,
+      })
+    : { promptBlock: '', hits: [] };
+  if (rag.promptBlock) sections.push(rag.promptBlock);
 
   sections.push(
     ledgerPack.stale

@@ -66,7 +66,9 @@ import { generateCoverViaGemini, grabCoverFromGemini } from './covergen_gemini.m
 import { fetchAllBooksTraffic, fetchBookTrafficDetail, readCachedTrafficOverview, readCachedBookTraffic } from './traffic.mjs';
 import { PRESET_ALTERS, loadBookAlter, saveBookAlter, recordAlterGrowth, buildBookClonePrompt, buildPlotSimulationPrompt, applySimulatedBranchToOutline, loadGlobalAlters, saveGlobalAlter, deleteGlobalAlter, extractAlterFromSamplePrompt, parseAlterJson } from './alter.mjs';
 import { corpusRoot, listCorpusItems, saveCorpusItem, readCorpusFile, toggleCorpusApproval, deleteCorpusItem, downloadTxtFromOpenTabs, downloadNovelByUrlViaUnzoo, searchAndDownloadNovelsViaUnzoo, applyCorpusToBook, startCorpusAutoService, stopCorpusService, getCorpusServiceStatus } from './corpus.mjs';
-import { loadCanonicalState, loadStateCommits, commitStateChange, reviewStateCommit, rollbackStateCommit, loadPayoffLedger, addPayoffItem, updatePayoffItem, scanPayoffRisks, syncQualityV2ToLedger, createSnapshot, listSnapshots, restoreSnapshot, loadRepairTasks, createRepairTask, applyRepairTask, rollbackRepairTask, getBookHealthReport } from './quality_v2.mjs';
+import { loadCanonicalState, getCanonicalStateAsOf, loadStateCommits, commitStateChange, reviewStateCommit, rollbackStateCommit, loadPayoffLedger, addPayoffItem, updatePayoffItem, snoozePayoffItem, scanPayoffRisks, syncQualityV2ToLedger, createSnapshot, listSnapshots, restoreSnapshot, loadRepairTasks, createRepairTask, applyRepairTask, rollbackRepairTask, getBookHealthReport } from './quality_v2.mjs';
+import { scanDownstreamImpact, buildDownstreamFixPrompt } from './impact.mjs';
+import { searchBookHistory } from './temporal_rag.mjs';
 
 const UI_DIR = path.resolve(fileURLToPath(import.meta.url), '..', '..', 'ui');
 
@@ -2788,6 +2790,10 @@ async function api(p, req, res, u) {
       try {
         const book = getBook(body.book); if (!book) return json(res, 404, { error: '找不到书' });
         const action = body.action || 'commit';
+        if (action === 'asof') {
+          const ch = Number(body.chapter || body.asOfChapter || 0);
+          return json(res, 200, { ok: true, asOfChapter: ch, state: getCanonicalStateAsOf(book.dir, ch) });
+        }
         let out;
         if (action === 'review') out = reviewStateCommit(book.dir, body.commitId, body.decision);
         else if (action === 'rollback') out = rollbackStateCommit(book.dir, body.commitId);
@@ -2804,10 +2810,39 @@ async function api(p, req, res, u) {
         const st = bookStats(book);
         let out;
         if (action === 'update') out = { item: updatePayoffItem(book.dir, body.id, body.patch || {}) };
+        else if (action === 'snooze') out = { item: snoozePayoffItem(book.dir, body.id, Number(body.deltaChapters || body.by || 1), st.maxChapter || 0) };
         else if (action === 'scan') out = scanPayoffRisks(book.dir, st.maxChapter || 0);
         else out = { item: addPayoffItem(book.dir, body) };
         syncQualityV2ToLedger(book.dir, st.maxChapter || 0);
         return json(res, 200, { ok: true, ...out });
+      } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/book/impact-scan') {
+      try {
+        const book = getBook(body.book); if (!book) return json(res, 404, { error: '找不到书' });
+        const report = scanDownstreamImpact(book, {
+          chapterNum: Number(body.chapterNum || body.chapter || 0),
+          oldText: body.oldText || '',
+          newText: body.newText || '',
+          oldTitle: body.oldTitle || '',
+          newTitle: body.newTitle || '',
+          window: body.window != null ? Number(body.window) : 15,
+          saveReport: !!body.saveReport,
+        });
+        if (!report.ok) return json(res, 400, report);
+        if (body.withPrompt) report.fixPrompt = buildDownstreamFixPrompt(book, report);
+        return json(res, 200, report);
+      } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/book/temporal-search') {
+      try {
+        const book = getBook(body.book); if (!book) return json(res, 404, { error: '找不到书' });
+        const out = searchBookHistory(book.dir, String(body.query || ''), {
+          beforeChapter: body.beforeChapter != null && body.beforeChapter !== '' ? Number(body.beforeChapter) : Infinity,
+          excludeRecent: Number(body.excludeRecent || 0),
+          topK: Number(body.topK || 6),
+        });
+        return json(res, 200, out);
       } catch (e) { return json(res, 400, { error: e.message }); }
     }
     if (p === '/api/book/patch-repair') {

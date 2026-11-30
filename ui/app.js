@@ -6960,3 +6960,83 @@ $('#alSave')?.addEventListener('click', async () => {
     $('#alErr').textContent = e.message;
   }
 });
+
+// —— 防吃书工作台（改旧章下游冲突扫描 & 百万字时序前文检索）——
+let _cgLastFixPrompt = '';
+function openContinuityGuardModal() {
+  const b = currentBook();
+  if (!b) return toast('请先选择一本书');
+  $('#cgBookTitle').textContent = b.title || b.slug;
+  $('#cgErr').textContent = '';
+  $('#continuityGuardModal').classList.remove('hidden');
+}
+$('#btnContinuityGuard')?.addEventListener('click', openContinuityGuardModal);
+$('#cgClose')?.addEventListener('click', () => $('#continuityGuardModal').classList.add('hidden'));
+$('#cgTabImpact')?.addEventListener('click', () => {
+  $('#cgTabImpact').classList.add('primary');
+  $('#cgTabSearch').classList.remove('primary');
+  $('#cgPaneImpact').classList.remove('hidden');
+  $('#cgPaneSearch').classList.add('hidden');
+});
+$('#cgTabSearch')?.addEventListener('click', () => {
+  $('#cgTabSearch').classList.add('primary');
+  $('#cgTabImpact').classList.remove('primary');
+  $('#cgPaneSearch').classList.remove('hidden');
+  $('#cgPaneImpact').classList.add('hidden');
+});
+$('#cgRunImpact')?.addEventListener('click', async () => {
+  const b = currentBook(); if (!b) return;
+  const ch = Number($('#cgImpactCh').value || 0);
+  if (!ch) { $('#cgErr').textContent = '请填写要扫描的章号'; return; }
+  $('#cgErr').textContent = '';
+  $('#cgImpactOut').textContent = '正在对比旧基线并扫描下游章节、大纲、台账与伏笔账本…';
+  $('#cgCopyFixPrompt').style.display = 'none';
+  try {
+    const r = await api('/api/book/impact-scan', {
+      book: b.id,
+      chapterNum: ch,
+      window: Number($('#cgImpactWin').value || 15),
+      saveReport: !!$('#cgImpactSave').checked,
+      withPrompt: true,
+    });
+    $('#cgImpactOut').textContent = r.markdownReport || JSON.stringify(r, null, 2);
+    _cgLastFixPrompt = r.fixPrompt || '';
+    if (_cgLastFixPrompt) $('#cgCopyFixPrompt').style.display = '';
+    toast(`扫描完成：高危 ${r.summary?.high || 0} / 中危 ${r.summary?.medium || 0}`);
+  } catch (e) {
+    $('#cgErr').textContent = e.message;
+    $('#cgImpactOut').textContent = '扫描失败：' + e.message;
+  }
+});
+$('#cgCopyFixPrompt')?.addEventListener('click', async () => {
+  if (!_cgLastFixPrompt) return;
+  try { await navigator.clipboard.writeText(_cgLastFixPrompt); toast('已复制最小改稿审校指令'); }
+  catch { toast('复制失败，请手动选中'); }
+});
+$('#cgRunSearch')?.addEventListener('click', async () => {
+  const b = currentBook(); if (!b) return;
+  const q = ($('#cgSearchQ').value || '').trim();
+  if (!q) { $('#cgErr').textContent = '请输入检索关键词'; return; }
+  $('#cgErr').textContent = '';
+  $('#cgSearchOut').textContent = '正在检索本地时序索引…';
+  try {
+    const beforeVal = ($('#cgSearchBefore').value || '').trim();
+    const r = await api('/api/book/temporal-search', {
+      book: b.id,
+      query: q,
+      beforeChapter: beforeVal ? Number(beforeVal) : null,
+      topK: 8,
+    });
+    if (!r.hits || !r.hits.length) {
+      $('#cgSearchOut').textContent = `未命中相关历史片段（已索引 ${r.indexedChapters || 0} 章，耗时 ${r.elapsedMs || 0}ms）。`;
+      return;
+    }
+    const lines = [`已索引 ${r.indexedChapters} 章｜截断 < ${r.beforeChapter ?? '全书'}｜耗时 ${r.elapsedMs}ms\n`];
+    for (const h of r.hits) {
+      lines.push(`【第 ${String(h.num).padStart(3, '0')} 章《${h.title}》】score=${h.score}（命中：${(h.matchedTerms || []).join('、')}）\n${h.excerpt}\n`);
+    }
+    $('#cgSearchOut').textContent = lines.join('\n');
+  } catch (e) {
+    $('#cgErr').textContent = e.message;
+  }
+});

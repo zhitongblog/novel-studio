@@ -149,6 +149,7 @@
                   <button class="btn" id="btnSignDiag" title="签约被拒/准备申请签约时用：读番茄签约进度、查定时发布有没有乱序、按签约编辑的标准评估已发布章节，给出带章号的修改清单。只读，不改番茄上任何东西。">📋 签约诊断</button>
                   <button class="btn" id="btnDiagnose" title="不用连番茄也能查：换一个模型当责编读黄金三章+抽样章，加上量出来的指标，给出带章号的必办清单（reviews/改造诊断.md）。只读，不改正文。">🩺 诊断这本书</button>
                   <button class="btn" id="btnReadReview" title="换一个模型【只读不量】，专挑指标查不出的问题：章末是不是空钩子、逻辑接不接得上、人物有没有失格、该爽的地方爽没爽到。结果写进 reviews/阅读复核.md。只读，不改正文。">👓 让它读一遍挑毛病</button>
+                  <button class="btn span2" id="btnContinuityGuard" title="改旧章下游冲突扫描（自动对比旧快照/git 查出下游章节、大纲、台账与伏笔残留穿帮）+ 百万字本地时序前文检索（严格截断防剧透）">🛡️ 改稿下游冲突扫描 · 时序前文检索</button>
                 </div>
               </div>
             </details>
@@ -1425,6 +1426,38 @@
           <button class="btn primary" id="cppBtnApply">🎯 一键让目标作品学习此书（挂范本 + 提炼写作分身）</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 改稿下游冲突扫描 & 百万字时序前文检索弹窗 -->
+  <div class="modal hidden" id="continuityGuardModal">
+    <div class="modal-card" style="width: 880px; max-width: 95vw;">
+      <button class="modal-close" id="cgClose" title="关闭 (Esc)">✕</button>
+      <h2>🛡️ 防吃书工作台 · <span id="cgBookTitle"></span></h2>
+      <p class="modal-hint">改旧章时自动对比快照 / git 扫描后续章节、大纲、台账与伏笔残留穿帮；或按章号严格时序截断（<code>&lt; 第N章</code>）极速检索百万字历史设定，零剧透。</p>
+      <div style="display:flex;gap:8px;margin-bottom:12px;">
+        <button class="btn primary" id="cgTabImpact">🔍 改旧章下游冲突扫描</button>
+        <button class="btn" id="cgTabSearch">🧭 百万字时序前文检索</button>
+      </div>
+      <div id="cgPaneImpact">
+        <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px;">
+          <label class="field" style="width:120px;margin:0"><span>已改章号</span><input id="cgImpactCh" type="number" min="1" placeholder="如 15" /></label>
+          <label class="field" style="width:120px;margin:0"><span>下游扫描窗</span><input id="cgImpactWin" type="number" min="1" max="200" value="15" /></label>
+          <label class="field" style="flex:1;min-width:140px;margin:0"><span><input type="checkbox" id="cgImpactSave" checked /> 同步落盘到 reviews/</span></label>
+          <button class="btn primary" id="cgRunImpact">开始扫描下游冲突</button>
+          <button class="btn" id="cgCopyFixPrompt" style="display:none">📋 复制最小改稿指令</button>
+        </div>
+        <pre id="cgImpactOut" style="max-height:52vh;overflow:auto;white-space:pre-wrap;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--bg-elev);font-size:13px;line-height:1.65">请输入刚修改过的旧章号（如 15），点击「开始扫描下游冲突」。</pre>
+      </div>
+      <div id="cgPaneSearch" class="hidden">
+        <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px;">
+          <label class="field" style="flex:1;min-width:220px;margin:0"><span>历史关键词 / 人名 / 物件</span><input id="cgSearchQ" placeholder="如：青铜戈尖 / 蓝氏城 / 铜虎符" /></label>
+          <label class="field" style="width:150px;margin:0"><span>时序截断（&lt; 第N章）</span><input id="cgSearchBefore" type="number" min="1" placeholder="留空搜全书" /></label>
+          <button class="btn primary" id="cgRunSearch">极速检索</button>
+        </div>
+        <pre id="cgSearchOut" style="max-height:52vh;overflow:auto;white-space:pre-wrap;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--bg-elev);font-size:13px;line-height:1.65">输入人物、物品或旧账关键词，本地 BM25 引擎将在毫秒级召回对应历史片段（严格截断防剧透）。</pre>
+      </div>
+      <div class="modal-err" id="cgErr"></div>
     </div>
   </div>
 
