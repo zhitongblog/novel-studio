@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runCliPrompt, stripCtrl } from './imagegen.mjs';
 import { loadConfig } from './config.mjs';
-import { loadPublishChapters, publishToFanqie } from './publish.mjs';
+import { loadPublishChapters, publishToFanqie, publishToQidian } from './publish.mjs';
+import { platformOf, platformName } from './platform.mjs';
 
 function readTrunc(p, max) {
   try { const t = fs.readFileSync(p, 'utf8'); return t.length > max ? t.slice(0, max) + '…' : t; } catch { return ''; }
@@ -55,18 +56,23 @@ export async function maybeAutoPublish(book, { cfg, onLog = () => {} } = {}) {
   try {
     const pc = book.publish || {};
     if (!pc.autoPublish) return { skipped: '未开启自动发布' };
+    const plat = platformOf(book);
+    const src = plat === 'qidian' ? 'qidian' : 'fanqie';
+    const pname = platformName(plat);
     if (!pc.profilePath || !pc.bookId) {
-      onLog({ level: 'error', source: 'fanqie', msg: '⚠️ 已开自动发布，但未配置番茄账号/书籍，已跳过。请在「📤发布番茄」里配置。' });
+      onLog({ level: 'error', source: src, msg: `⚠️ 已开自动发布，但未配置${pname}账号/书籍，已跳过。请在「📤发布」里配置。` });
       return { skipped: '未配置账号/书籍' };
     }
-    onLog({ level: 'info', source: 'fanqie', msg: `📦 《${book.title}》写满目标章数，开始自动发布流程…` });
+    onLog({ level: 'info', source: src, msg: `📦 《${book.title}》写满目标章数，开始自动发布流程（${pname}）…` });
     const qc = await runQcCheck(book, { cfg, onLog });
     if (!qc.pass) {
-      onLog({ level: 'error', source: 'fanqie', msg: `⛔ 自动发布已暂缓：节奏/逻辑质检未过（${qc.reason}）。请人工核对修订后，用「📤发布番茄」手动发布。` });
+      onLog({ level: 'error', source: src, msg: `⛔ 自动发布已暂缓：节奏/逻辑质检未过（${qc.reason}）。请人工核对修订后手动发布。` });
       return { skipped: '质检未过', qc };
     }
-    onLog({ level: 'info', source: 'fanqie', msg: `✅ 质检通过（${qc.reason}），开始发布到番茄…` });
-    const r = await publishToFanqie(book, { onLog });
+    onLog({ level: 'info', source: src, msg: `✅ 质检通过（${qc.reason}），开始发布到${pname}…` });
+    const r = plat === 'qidian'
+      ? await publishToQidian(book, { mode: pc.qidianMode === 'draft' ? 'draft' : 'schedule', onLog })
+      : await publishToFanqie(book, { onLog });
     return { published: true, qc, result: r };
   } catch (e) {
     onLog({ level: 'error', source: 'fanqie', msg: '自动发布异常：' + (e.message || e) });

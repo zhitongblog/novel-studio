@@ -822,33 +822,50 @@
     </div>
   </div>
 
-  <!-- 发布番茄弹窗 -->
+  <!-- 发布弹窗（支持番茄小说 & 起点中文网） -->
   <div class="modal hidden" id="publishModal">
     <div class="modal-card" style="width: 600px;">
       <button class="modal-close" id="pbClose" title="关闭 (Esc)">✕</button>
-      <h2>📤 发布到番茄</h2>
-      <p class="modal-hint">通过已登录的 Unzoo 浏览器驱动番茄作者后台。<b>只发番茄还没有的新章</b>（按全书章号去重，绝不重发）；重写过的旧章用「同步重写章」找番茄对应章覆盖。<b>定时发布</b>由番茄侧排程，建卷不可逆——默认不按卷、只追加发，零风险。</p>
+      <h2 id="pbModalTitle">📤 发布到番茄</h2>
+      <p class="modal-hint" id="pbModalHint">通过已登录的 Unzoo 浏览器驱动作者后台。<b>只发线上还没有的新章</b>（按全书章号去重，绝不重发）。一本书只允许首发一个平台。</p>
       <div class="pb-grid">
+        <label class="field"><span>发布平台（已发过的书自动锁定）</span>
+          <select id="pbPlatform">
+            <option value="fanqie">🍅 番茄小说</option>
+            <option value="qidian">📘 起点中文网</option>
+          </select>
+        </label>
         <label class="field"><span>Unzoo 账号</span><select id="pbProfile"><option value="">（加载中…）</option></select></label>
-        <label class="field"><span>番茄书籍（从你账号下自动读取）</span>
-          <div class="pb-book-row"><select id="pbBook"><option value="">（选账号后自动加载…）</option></select><button class="btn pb-reload" id="pbBookReload" type="button" title="重新读取番茄书籍">🔄</button></div>
+        <label class="field" style="grid-column:1/-1"><span id="pbBookLabel">番茄书籍（从你账号下自动读取）</span>
+          <div class="pb-book-row"><select id="pbBook"><option value="">（选账号后自动加载…）</option></select><button class="btn pb-reload" id="pbBookReload" type="button" title="重新读取账号作品">🔄</button></div>
           <input id="pbBookId" type="hidden">
         </label>
+        <label class="field pb-qidian-only hidden"><span>起点发布方式（防风控推荐定时或草稿）</span>
+          <select id="pbQidianMode">
+            <option value="schedule">⏰ 定时发布（推荐·错峰防风控）</option>
+            <option value="draft">💾 仅存草稿箱（100%可逆·安全测试）</option>
+            <option value="publish">🚀 立即发布（防风控·单次最多1章）</option>
+          </select>
+        </label>
+        <label class="field pb-qidian-only hidden"><span>起点每日时段（逗号分隔，留空自动错峰）</span><input id="pbQidianSlots" type="text" placeholder="如 12:00, 18:00"></label>
         <label class="field"><span>每日发布数</span><input id="pbPerDay" type="text" placeholder="max=全发 / 或填数字如 5"></label>
-        <label class="field"><span>章间隔(秒)</span><input id="pbInterval" type="number" min="1" placeholder="3"></label>
-        <label class="field"><span>预约起始日期</span><select id="pbDate"><option value="">立即发（不预约）</option></select></label>
-        <label class="field"><span>预约时间（留空=平台默认）</span><select id="pbTime"><option value="">（平台默认）</option></select></label>
+        <label class="field"><span id="pbIntervalLabel">章间隔(秒)</span><input id="pbInterval" type="number" min="1" placeholder="3"></label>
+        <label class="field"><span>预约起始日期</span><select id="pbDate"><option value="">立即发 / 自动接续</option></select></label>
+        <label class="field pb-fanqie-only"><span>预约时间（留空=平台默认）</span><select id="pbTime"><option value="">（平台默认）</option></select></label>
       </div>
-      <label class="check pb-danger"><input type="checkbox" id="pbMatchVol"> <span class="dz-tag">不可逆</span> 按图书分卷建卷（默认关：忽略卷、只追加发，最安全。开启会在番茄真实建卷、无法删除，需卷结构与图书一致）</label>
-      <label class="check"><input type="checkbox" id="pbSyncRw"> 同步重写章（默认关：上次发布后被改写的旧章，去番茄找对应章覆盖编辑。仅在已发布过的书生效）</label>
-      <label class="check pb-danger"><input type="checkbox" id="pbSyncUnbased"> <span class="dz-tag">不可逆</span> 补发未记账章（默认关：番茄已有这个章号、但<b>本工具从没发过它</b>——多见于换绑了番茄上的旧书。这种章既不算新章、也不算重写章，不开这个开关就<b>永远同步不上去</b>。开启后按本地正文 edit 覆盖，仍受下面的「覆盖确认阈值」拦一道）</label>
-      <label class="field" style="margin:2px 0 6px"><span>覆盖确认阈值（一次要覆盖超过这么多已发布章时，点发布会弹二次确认；默认 3）</span><input id="pbRwLimit" type="number" min="0" placeholder="3" style="max-width:120px"></label>
-      <label class="check"><input type="checkbox" id="pbAuto"> 🤖 自动发布（写满「目标章节数」且节奏+逻辑质检通过后，自动发番茄。需先配好账号+书籍。质检不过会暂缓并提示）</label>
-      <label class="check"><input type="checkbox" id="pbUseAI"> 🧠 内容含 AI 生成（发布时番茄「是否AI创作」声明选「是」；不勾=「否」。请如实勾选——AI 生成/AI 辅助建议勾）</label>
+      <div class="pb-fanqie-only">
+        <label class="check pb-danger"><input type="checkbox" id="pbMatchVol"> <span class="dz-tag">不可逆</span> 按图书分卷建卷（默认关：忽略卷、只追加发，最安全。开启会在番茄真实建卷、无法删除，需卷结构与图书一致）</label>
+        <label class="check"><input type="checkbox" id="pbSyncRw"> 同步重写章（默认关：上次发布后被改写的旧章，去番茄找对应章覆盖编辑。仅在已发布过的书生效）</label>
+        <label class="check pb-danger"><input type="checkbox" id="pbSyncUnbased"> <span class="dz-tag">不可逆</span> 补发未记账章（默认关：番茄已有这个章号、但<b>本工具从没发过它</b>——多见于换绑了番茄上的旧书。这种章既不算新章、也不算重写章，不开这个开关就<b>永远同步不上去</b>。开启后按本地正文 edit 覆盖，仍受下面的「覆盖确认阈值」拦一道）</label>
+        <label class="field" style="margin:2px 0 6px"><span>覆盖确认阈值（一次要覆盖超过这么多已发布章时，点发布会弹二次确认；默认 3）</span><input id="pbRwLimit" type="number" min="0" placeholder="3" style="max-width:120px"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="pbAuto"> 🤖 自动发布（写满「目标章节数」且节奏+逻辑质检通过后，自动按安全排期发布。需先配好账号+书籍）</label>
+      <label class="check pb-fanqie-only"><input type="checkbox" id="pbUseAI"> 🧠 内容含 AI 生成（发布时番茄「是否AI创作」声明选「是」；不勾=「否」。请如实勾选——AI 生成/AI 辅助建议勾）</label>
       <div class="btn-row" style="margin-top:8px">
         <button class="btn" id="pbSaveCfg">💾 保存配置</button>
         <button class="btn" id="pbPreview">🔍 预览将发</button>
       </div>
+      <div class="pb-fanqie-only">
       <details class="pb-volmgr" style="margin-top:10px" open>
         <summary style="cursor:pointer;font-weight:500">⚡ 番茄「短故事（短篇）」一键合成发布（1–8万字短篇专用通道）</summary>
         <p class="modal-hint" style="margin-top:6px">番茄<b>「作品管理 → 短故事」</b>与长篇小说是两套独立后台：短故事不是逐章连载，而是<b>把全书所有章节合并进同一篇文档（自动生成 <code>&lt;h1&gt;第X章：标题&lt;/h1&gt;</code> 目录节点）+ 30%试读比例分割线 + 短故事专属5维分类（最多8项）+ 自动勾选发布事项协议</b>，一次性投递签约（超6000字即走短故事签约评估）。</p>
@@ -895,6 +912,7 @@
         <div class="btn-row"><button class="btn" id="pbVolLoad">🔄 读取番茄卷</button></div>
         <div id="pbVolList" class="pb-vol-list" style="margin-top:8px"></div>
       </details>
+      </div>
       <!-- 原先这里还有个 id="pbPreviewOut" 的 pre：预览和发布日志先写进它，再整段拷进下面的
            #pbResult，而两个框是相邻兄弟、同时可见——于是同一份内容在弹窗里显示两遍。
            它只是个中转缓冲，没有独立用途，直接退役；输出统一走 #pbResult（其余弹窗也都用这个）。 -->

@@ -51,7 +51,10 @@ import { getPending, setPending, clearPending, setReviewEvery, getReviewEvery, g
 import { listBookFiles, readBookFile, saveBookFile, renumberGlobalChapters, deleteChapters, deleteReviews, listReviews } from './files.mjs';
 import { previewPublish, publishToFanqie, republishRange, loadPublishChapters, loadPublishedHashes,
          bookVolNum, cleanVolSub, outlineVolSubtitle, bibleVolSubtitle,
+         previewQidian, publishToQidian,
          publishShortStoryToFanqie, inferShortStoryCategories } from './publish.mjs';
+import { platformOf } from './platform.mjs';
+import { getQidianBooks, stopQidianPublish } from './qidian.mjs';
 import { diagnoseBook } from './diagnose.mjs';
 import { runOverhaul, runReadFix, parseReadReportFile, parseQuotaReset, getState as getOverhaulState } from './overhaul.mjs';
 import { readReview, writeReadReport } from './readreview.mjs';
@@ -1917,6 +1920,15 @@ async function api(p, req, res, u) {
         return json(res, 200, r);
       } catch (e) { return json(res, 200, { ok: false, error: e.message, books: [] }); }
     }
+    if (p === '/api/qidian/books') {   // 列出某起点账号下全部作品(title+CBID)，供"从起点选书"
+      try {
+        const profilePath = body.profilePath;
+        if (!profilePath) return json(res, 400, { ok: false, error: '缺少 profilePath' });
+        const slug = body.book ? (getBook(body.book)?.slug) : null;
+        const r = await getQidianBooks({ profilePath, onLog: (e) => slug && pushLog(slug, { ...e, source: 'qidian' }) });
+        return json(res, 200, r);
+      } catch (e) { return json(res, 200, { ok: false, error: e.message, books: [] }); }
+    }
     if (p === '/api/fanqie/import-preview') {   // 从番茄导入前的只读预览：多少卷/多少章
       try {
         if (!body.profilePath || !body.bookId) return json(res, 400, { ok: false, error: '缺少 profilePath/bookId' });
@@ -1994,9 +2006,14 @@ async function api(p, req, res, u) {
         return json(res, 200, { ok: true, publish: b.publish });
       } catch (e) { return json(res, 400, { error: e.message }); }
     }
-    if (p === '/api/book/publish-preview') {   // 只读预览：番茄到第几章、将发哪些
+    if (p === '/api/book/publish-preview') {   // 只读预览：按书绑定的平台（番茄/起点）读线上到第几章、将发哪些
       try {
         const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书' });
+        const plat = platformOf(book);
+        if (plat === 'qidian') {
+          const r = await previewQidian(book, { onLog: (e) => pushLog(book.slug, { ...e, source: 'qidian' }) });
+          return json(res, 200, r);
+        }
         const r = await previewPublish(book, { onLog: (e) => pushLog(book.slug, { ...e, source: 'fanqie' }) });
         return json(res, 200, r);
       } catch (e) { return json(res, 500, { error: e.message }); }
@@ -2005,19 +2022,33 @@ async function api(p, req, res, u) {
       try {
         const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书：' + body.book });
         const bid = (book.publish || {}).bookId;
-        const hit = bid ? stopPublish(bid) : false;
-        pushLog(book.slug, { level: 'act', source: 'fanqie', msg: hit ? '⏹ 已请求停止发布（发完当前章即停）' : '当前没有在跑的发布任务' });
+        const plat = platformOf(book);
+        const hit = bid ? (plat === 'qidian' ? stopQidianPublish(bid) : stopPublish(bid)) : false;
+        pushLog(book.slug, { level: 'act', source: plat === 'qidian' ? 'qidian' : 'fanqie', msg: hit ? '⏹ 已请求停止发布（发完当前章即停）' : '当前没有在跑的发布任务' });
         return json(res, 200, { ok: true, stopping: hit });
       } catch (e) { return json(res, 500, { error: e.message }); }
     }
-    if (p === '/api/book/publish') {   // 真发：后台跑，日志推 SSE。limit 可只发前 N 章(首测)
+    if (p === '/api/book/publish') {   // 真发：按书绑定平台走番茄或起点通道，后台跑，日志推 SSE
       try {
         const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书' });
         const limit = Number(body.limit) || 0;
+        const plat = platformOf(book);
+        if (plat === 'qidian') {
+          const mode = String(body.mode || '').trim();
+          const draft = body.draft === true;
+          publishToQidian(book, { limit, mode, draft, onLog: (e) => pushLog(book.slug, { ...e, source: 'qidian' }) })
+            .then(r => pushLog(book.slug, {
+              level: r.ok ? 'act' : 'error',
+              source: 'qidian',
+              msg: `起点发布结束：完成 ${r.published || 0}/${r.attempted || 0} 章，状态 ${r.status || '-'}${r.error ? '，' + r.error : ''}`,
+            }))
+            .catch(e => pushLog(book.slug, { level: 'error', source: 'qidian', msg: '起点发布异常：' + e.message }));
+          return json(res, 200, { ok: true, started: true, platform: 'qidian', limit, mode: mode || (draft ? 'draft' : '') });
+        }
         publishToFanqie(book, { limit, confirmRewrites: body.confirmRewrites === true, onLog: (e) => pushLog(book.slug, { ...e, source: 'fanqie' }) })
           .then(r => pushLog(book.slug, { level: 'act', source: 'fanqie', msg: `番茄发布结束：新发 ${r.published || 0} 章${r.edited ? `、同步重写 ${r.edited} 章` : ''}，状态 ${r.status || '-'}${r.error ? '，错误 ' + r.error : ''}` }))
           .catch(e => pushLog(book.slug, { level: 'error', source: 'fanqie', msg: '番茄发布异常：' + e.message }));
-        return json(res, 200, { ok: true, started: true, limit });
+        return json(res, 200, { ok: true, started: true, platform: 'fanqie', limit });
       } catch (e) { return json(res, 500, { error: e.message }); }
     }
     if (p === '/api/book/publish-short') {   // 番茄「短故事（短篇）」一键合成存草稿/发布

@@ -1171,11 +1171,50 @@ function pbTodayStr() { const d = new Date(); return d.getFullYear() + '-' + Str
   }
   sel.innerHTML = html;
 })();
+function pbPlatform() {
+  return ($('#pbPlatform')?.value === 'qidian') ? 'qidian' : 'fanqie';
+}
+function pbPlatformLabel(plat) {
+  return (plat || pbPlatform()) === 'qidian' ? '起点中文网' : '番茄小说';
+}
+function pbApplyPlatformUI() {
+  const isQd = pbPlatform() === 'qidian';
+  const titleEl = $('#pbModalTitle');
+  const hintEl = $('#pbModalHint');
+  const bookLbl = $('#pbBookLabel');
+  const intLbl = $('#pbIntervalLabel');
+  if (titleEl) titleEl.textContent = isQd ? '📘 发布到起点中文网' : '📤 发布到番茄';
+  if (hintEl) {
+    hintEl.innerHTML = isQd
+      ? '通过已登录的 Unzoo 浏览器驱动起点作家专区（<code>write.qq.com</code>）。<b>默认使用定时发布错峰排期</b>或<b>先存草稿箱</b>，每章均先保存草稿再定时，章间拟人随机间隔；遇到新书 5,000 字/5 章审核上限或安全验证会自动体面停手，绝不硬顶重试。'
+      : '通过已登录的 Unzoo 浏览器驱动番茄作者后台。<b>只发番茄还没有的新章</b>（按全书章号去重，绝不重发）；重写过的旧章用「同步重写章」找番茄对应章覆盖。<b>定时发布</b>由番茄侧排程，建卷不可逆——默认不按卷、只追加发，零风险。';
+  }
+  if (bookLbl) bookLbl.textContent = isQd ? '起点作品（CBID，从你账号下自动读取）' : '番茄书籍（从你账号下自动读取）';
+  if (intLbl) intLbl.textContent = isQd ? '拟人章间隔(秒，最少8)' : '章间隔(秒)';
+  if ($('#pbPerDay')) $('#pbPerDay').placeholder = isQd ? '建议 2（最多 4）' : 'max=全发 / 或填数字如 5';
+  if ($('#pbInterval')) $('#pbInterval').placeholder = isQd ? '12' : '3';
+  document.querySelectorAll('#publishModal .pb-fanqie-only').forEach(el => el.classList.toggle('hidden', isQd));
+  document.querySelectorAll('#publishModal .pb-qidian-only').forEach(el => el.classList.toggle('hidden', !isQd));
+  const testBtn = $('#pbTest');
+  if (testBtn) {
+    testBtn.textContent = isQd ? '试发/存 1 章' : '试发 1 章';
+    testBtn.title = isQd ? '只按所选模式处理 1 章（推荐先选「仅存草稿箱」或「定时发布」联调）' : '只发第一章做联调验证';
+  }
+}
 function pbFill(book) {
   const pc = book.publish || {};
+  const plat = pc.platform === 'qidian' ? 'qidian' : 'fanqie';
+  const locked = (pc.publishedMax || 0) > 0 || (pc.lastPublishAt || 0) > 0;
+  if ($('#pbPlatform')) {
+    $('#pbPlatform').value = plat;
+    $('#pbPlatform').disabled = locked;
+    $('#pbPlatform').title = locked ? `本书已发布到${pbPlatformLabel(plat)}，按独家首发规则已锁定平台` : '选择本书的首发平台（发布后将锁定）';
+  }
   $('#pbBookId').value = pc.bookId || '';
-  $('#pbPerDay').value = pc.chaptersPerDay || 'max';
-  $('#pbInterval').value = pc.intervalSeconds || 3;
+  if ($('#pbQidianMode')) $('#pbQidianMode').value = pc.qidianMode || 'schedule';
+  if ($('#pbQidianSlots')) $('#pbQidianSlots').value = pc.scheduledTime || (plat === 'qidian' ? '12:00, 18:00' : '');
+  $('#pbPerDay').value = pc.chaptersPerDay || (plat === 'qidian' ? '2' : 'max');
+  $('#pbInterval').value = pc.intervalSeconds || (plat === 'qidian' ? 12 : 3);
   $('#pbDate').value = pc.scheduledStartDate || '';
   $('#pbTime').value = pc.scheduledTime || '';
   $('#pbMatchVol').checked = !!pc.matchVolumes;
@@ -1184,13 +1223,18 @@ function pbFill(book) {
   $('#pbRwLimit').value = Number.isFinite(Number(pc.rewriteSyncLimit)) ? Number(pc.rewriteSyncLimit) : 3;
   $('#pbAuto').checked = !!pc.autoPublish;
   $('#pbUseAI').checked = pc.useAI !== false;   // 默认勾「是」，只有明确设过 false 才不勾
+  pbApplyPlatformUI();
 }
 function pbRenderProfiles(saved) {
   const sel = $('#pbProfile');
-  if (!PB_PROFILES.length) { sel.innerHTML = '<option value="">（未检测到 Unzoo 账号，请先开浏览器并登录番茄）</option>'; return; }
+  const isQd = pbPlatform() === 'qidian';
+  if (!PB_PROFILES.length) { sel.innerHTML = `<option value="">（未检测到 Unzoo 账号，请先开浏览器并登录${isQd ? '起点' : '番茄'}）</option>`; return; }
   sel.innerHTML = PB_PROFILES.map(p => {
-    const tag = p.fanqie.length ? `✓已开番茄${p.fanqie[0].bookId ? ' #' + p.fanqie[0].bookId : ''}`
-      : (p.running ? '○运行中·未开番茄页' : '·未启动');
+    const qdList = Array.isArray(p.qidian) ? p.qidian : [];
+    const fqList = Array.isArray(p.fanqie) ? p.fanqie : [];
+    const tag = isQd
+      ? (qdList.length ? `✓已开起点${qdList[0].cbid ? ' #' + qdList[0].cbid : ''}` : (p.running ? '○运行中·未开起点页' : '·未启动'))
+      : (fqList.length ? `✓已开番茄${fqList[0].bookId ? ' #' + fqList[0].bookId : ''}` : (p.running ? '○运行中·未开番茄页' : '·未启动'));
     const selAttr = p.path === saved ? ' selected' : '';
     const label = p.dir && p.dir !== p.name ? `${p.name} · ${p.dir}` : p.name;
     return `<option value="${esc(p.path)}"${selAttr}>${esc(label)}（${tag}）</option>`;
@@ -1309,38 +1353,52 @@ $('#cbCategory')?.addEventListener('change', async () => {
 // 取书架里最新的那份 book 记录（publish 配置可能刚被保存过）
 function getBookBySlug(slug) { return (STATE.books || []).find(b => b.slug === slug) || null; }
 $('#btnPublish').addEventListener('click', () => openPublish(CUR));
+$('#pbPlatform')?.addEventListener('change', () => {
+  const isQd = pbPlatform() === 'qidian';
+  pbApplyPlatformUI();
+  pbRenderProfiles($('#pbProfile').value);
+  if (isQd) {
+    if (!$('#pbPerDay').value || $('#pbPerDay').value === 'max') $('#pbPerDay').value = '2';
+    if (!Number($('#pbInterval').value) || Number($('#pbInterval').value) < 8) $('#pbInterval').value = 12;
+    if ($('#pbQidianSlots') && !$('#pbQidianSlots').value.trim()) $('#pbQidianSlots').value = '12:00, 18:00';
+  }
+  $('#pbGo').disabled = true; $('#pbGo').textContent = '🔍 请先点「预览将发」';
+  if ($('#pbProfile').value) pbLoadBooks($('#pbProfile').value);
+});
 $('#pbProfile').addEventListener('change', () => pbLoadBooks($('#pbProfile').value));
 $('#pbBook').addEventListener('change', () => { $('#pbBookId').value = $('#pbBook').value; });
-// 🔄 强制重读番茄书籍（读取失败时用户能自助重试）
+// 🔄 强制重读当前平台账号作品（读取失败时用户能自助重试）
 $('#pbBookReload').addEventListener('click', () => pbLoadBooks($('#pbProfile').value, true));
 
-// 从所选番茄账号读取其全部书籍，填充下拉，并按 当前书名/已存bookId 自动选中
+// 从所选账号读取对应平台（番茄 / 起点）全部书籍，填充下拉，并按 当前书名/已存bookId 自动选中
 let PB_BOOKS = [];
-const PB_BOOKS_CACHE = {};   // profilePath -> books[]（避免重开弹窗/切下拉时反复读番茄）
+const PB_BOOKS_CACHE = {};   // `${platform}:${profilePath}` -> books[]
 async function pbLoadBooks(profilePath, force) {
   const sel = $('#pbBook');
   const reload = $('#pbBookReload');
+  const plat = pbPlatform();
+  const pname = plat === 'qidian' ? '起点' : '番茄';
+  const endpoint = plat === 'qidian' ? '/api/qidian/books' : '/api/fanqie/books';
+  const cacheKey = `${plat}:${profilePath}`;
   if (!profilePath) { sel.innerHTML = '<option value="">（请先选账号）</option>'; $('#pbBookId').value = ''; if (reload) reload.disabled = false; return; }
-  if (!force && PB_BOOKS_CACHE[profilePath]) { PB_BOOKS = PB_BOOKS_CACHE[profilePath]; pbRenderBooks(); return; }
-  sel.innerHTML = '<option value="">（读取番茄书籍中…）</option>';
+  if (!force && PB_BOOKS_CACHE[cacheKey]) { PB_BOOKS = PB_BOOKS_CACHE[cacheKey]; pbRenderBooks(); return; }
+  sel.innerHTML = `<option value="">（读取${pname}作品中…）</option>`;
   if (reload) { reload.disabled = true; reload.textContent = '⏳'; }
   try {
-    // 客户端超时兜底：番茄读取偶尔卡住，60s 后主动失败，别让下拉停在"读取中…"
-    const r = await pbRace(api('/api/fanqie/books', 'POST', { profilePath, book: CUR.slug }), 60000, '读取番茄书籍超时');
-    PB_BOOKS = r.books || [];
-    if (r.ok && PB_BOOKS.length) PB_BOOKS_CACHE[profilePath] = PB_BOOKS;
+    const r = await pbRace(api(endpoint, 'POST', { profilePath, book: CUR.slug }), 60000, `读取${pname}作品超时`);
+    PB_BOOKS = (r.books || []).map(b => ({ ...b, id: b.id || b.cbid || '' }));
+    if (r.ok && PB_BOOKS.length) PB_BOOKS_CACHE[cacheKey] = PB_BOOKS;
     if (!r.ok || !PB_BOOKS.length) {
-      sel.innerHTML = `<option value="">（${r.error || '该账号下没读到书籍'}，点右侧🔄重试）</option>`;
+      sel.innerHTML = `<option value="">（${r.error || `该账号下没读到${pname}作品`}，点右侧🔄重试）</option>`;
       $('#pbBookId').value = '';
-      if (r.error) $('#pbErr').textContent = '读取番茄书籍：' + r.error;
+      if (r.error) $('#pbErr').textContent = `读取${pname}作品：` + r.error;
       return;
     }
     pbRenderBooks();
   } catch (e) {
     sel.innerHTML = '<option value="">（读取失败，点右侧🔄重试）</option>';
-    $('#pbErr').textContent = '读取番茄书籍失败：' + e.message;
+    $('#pbErr').textContent = `读取${pname}作品失败：` + e.message;
   } finally {
-    // 无论成败，重读按钮永远可点，让用户能自助重试
     if (reload) { reload.disabled = false; reload.textContent = '🔄'; }
   }
 }
@@ -1350,34 +1408,41 @@ function pbRace(promise, ms, msg) {
   const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(msg || '请求超时')), ms); });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
-// 渲染番茄书籍下拉并自动选中（优先已存 bookId，其次书名精确/包含匹配）
+// 渲染作品下拉并自动选中（优先已存 bookId/CBID，其次书名完全一致）
 function pbRenderBooks() {
   const sel = $('#pbBook');
+  const plat = pbPlatform();
+  const pname = plat === 'qidian' ? '起点' : '番茄';
   const saved = (CUR.publish || {}).bookId || '';
   const norm = s => String(s || '').replace(/[\s：:，,。.、！!？?]/g, '');
   const myTitle = norm(CUR.title);
-  // 只在【已存 bookId】或【书名完全一致】时自动关联；不再做"包含/沾边"松匹配（会张冠李戴关联错书）。
   const pick = PB_BOOKS.find(b => b.id === saved)
     || PB_BOOKS.find(b => norm(b.title) === myTitle);
-  const opts = PB_BOOKS.map(b => `<option value="${esc(b.id)}"${pick && b.id === pick.id ? ' selected' : ''}>${esc(b.title || '(无名)')} · #${esc(b.id)}</option>`).join('');
-  // 没匹配到同名书 → 顶部放一个已选中的"未匹配"占位，谁都不自动关联，引导去下面「创建新书」
-  sel.innerHTML = (pick ? '' : `<option value="" selected>— 未找到同名书《${esc(CUR.title)}》，请手动选 或 用下方「创建新书」 —</option>`) + opts;
+  const opts = PB_BOOKS.map(b => {
+    const extra = b.status ? ` · ${b.status}` : '';
+    return `<option value="${esc(b.id)}"${pick && b.id === pick.id ? ' selected' : ''}>${esc(b.title || '(无名)')} · #${esc(b.id)}${esc(extra)}</option>`;
+  }).join('');
+  sel.innerHTML = (pick ? '' : `<option value="" selected>— 未找到同名书《${esc(CUR.title)}》，请手动选 —</option>`) + opts;
   $('#pbBookId').value = pick ? pick.id : '';
   if (pick) $('#pbErr').textContent = '';
-  else $('#pbErr').textContent = '⚠️ 番茄里没有同名书《' + CUR.title + '》。别关联错书——请手动选对，或用下方「番茄没有？→ 创建新书」新建。';
+  else $('#pbErr').textContent = `⚠️ ${pname}里没有同名书《${CUR.title}》。请手动选对作品${plat === 'fanqie' ? '，或用下方「在番茄创建新作品」新建' : '，或先在起点作家专区建书后再点🔄刷新'}。`;
 }
 function pbCfg() {
+  const plat = pbPlatform();
+  const isQd = plat === 'qidian';
   return {
+    platform: plat,
     profilePath: $('#pbProfile').value,
     bookId: $('#pbBookId').value.trim(),
     bookName: CUR.title,
-    chaptersPerDay: $('#pbPerDay').value.trim() || 'max',
-    intervalSeconds: Number($('#pbInterval').value) || 3,
+    qidianMode: isQd ? ($('#pbQidianMode')?.value || 'schedule') : undefined,
+    chaptersPerDay: $('#pbPerDay').value.trim() || (isQd ? '2' : 'max'),
+    intervalSeconds: isQd ? Math.max(8, Number($('#pbInterval').value) || 12) : (Number($('#pbInterval').value) || 3),
     scheduledStartDate: $('#pbDate').value.trim(),
-    scheduledTime: $('#pbTime').value.trim(),
-    matchVolumes: $('#pbMatchVol').checked,
-    syncRewrites: $('#pbSyncRw').checked,
-    syncUnbased: $('#pbSyncUnbased').checked,
+    scheduledTime: isQd ? ($('#pbQidianSlots')?.value || '').trim() : $('#pbTime').value.trim(),
+    matchVolumes: isQd ? false : $('#pbMatchVol').checked,
+    syncRewrites: isQd ? false : $('#pbSyncRw').checked,
+    syncUnbased: isQd ? false : $('#pbSyncUnbased').checked,
     rewriteSyncLimit: Math.max(0, Number($('#pbRwLimit').value) || 3),
     autoPublish: $('#pbAuto').checked,
     useAI: $('#pbUseAI').checked,
@@ -1385,8 +1450,9 @@ function pbCfg() {
 }
 async function pbSave() {
   const cfg = pbCfg();
+  const pname = pbPlatform() === 'qidian' ? '起点作品' : '番茄书籍';
   if (!cfg.profilePath) { $('#pbErr').textContent = '请选择 Unzoo 账号'; return false; }
-  if (!cfg.bookId) { $('#pbErr').textContent = '请从「番茄书籍」下拉选择对应的书（没有则确认账号选对/番茄能打开）'; return false; }
+  if (!cfg.bookId) { $('#pbErr').textContent = `请从「${pname}」下拉选择对应的书`; return false; }
   await api('/api/book/publish-config', 'POST', { book: CUR.slug, publish: cfg });
   const b = STATE.books.find(x => x.slug === CUR.slug); if (b) b.publish = { ...(b.publish || {}), ...cfg };
   CUR.publish = { ...(CUR.publish || {}), ...cfg };
@@ -1394,7 +1460,7 @@ async function pbSave() {
 }
 $('#pbSaveCfg').addEventListener('click', async () => {
   $('#pbErr').textContent = '';
-  try { if (await pbSave()) toast('番茄发布配置已保存'); } catch (e) { $('#pbErr').textContent = e.message; }
+  try { if (await pbSave()) toast(`${pbPlatformLabel()}发布配置已保存`); } catch (e) { $('#pbErr').textContent = e.message; }
 });
 // —— 番茄「短故事（短篇）」一键合成存草稿 / 直接发布 ——
 async function runShortStoryPublish(draftOnly) {
@@ -1583,20 +1649,54 @@ $('#pbPreview').addEventListener('click', async () => {
   // 读番茄要 30–60s（多卷书更久）。原来只显示一个静止的「读取番茄中…」，用户以为卡死了就去点别的。
   // 这里跑秒 + 提示预期耗时，让等待可见。
   let t0 = Date.now(), tick = null;
-  const paint = () => { btn.textContent = `读取番茄中… ${Math.round((Date.now() - t0) / 1000)}s（通常 30–60 秒）`; };
+  const pname = pbPlatform() === 'qidian' ? '起点' : '番茄';
+  const paint = () => { btn.textContent = `读取${pname}中… ${Math.round((Date.now() - t0) / 1000)}s`; };
   paint(); tick = setInterval(paint, 1000);
   const stopTick = () => { if (tick) { clearInterval(tick); tick = null; } };
   try {
     if (!await pbSave()) return;
-    // 预览要驱动浏览器读番茄（多卷书还要逐卷扫最大章号），常需 60s+；给足 150s，别让"读得慢"被当超时、
-    // 导致预览其实成功了、发布按钮却没亮（用户看到"预览之后没有发布按钮"）。
-    const r = await pbRace(api('/api/book/publish-preview', 'POST', { book: CUR.slug }), 150000, '预览番茄超时（读取番茄太慢，请重试或检查网络/代理）');
-    PB_PREVIEW = { slug: CUR.slug, data: r };   // 供 pbPublish 判断是否要弹「覆盖已发布章」二次确认
+    const r = await pbRace(api('/api/book/publish-preview', 'POST', { book: CUR.slug }), 150000, `预览${pname}超时（请重试或检查网络/登录）`);
+    PB_PREVIEW = { slug: CUR.slug, data: r };
     let txt = '';
     if (r.blocked) {
-      txt = `⛔ 无法确认番茄当前章号，已阻止发布：\n${r.reason}\n\n请确认该 Unzoo 账号的浏览器能正常打开番茄章节管理页（检查代理/网络/登录），再重新预览。`;
+      txt = `⛔ 无法确认${pname}当前章号，已阻止发布：\n${r.reason}\n\n请确认该 Unzoo 账号的浏览器能正常打开${pname}章节管理页（检查代理/网络/登录），再重新预览。`;
       showModalResultText('pb', txt);
       $('#pbGo').disabled = true; $('#pbGo').textContent = '📤 发布全部新章 ▶';
+      return;
+    }
+    if (r.platform === 'qidian') {
+      const mode = r.mode || 'schedule';
+      const modeName = mode === 'schedule' ? '定时发布（错峰防风控）' : (mode === 'draft' ? '仅存草稿箱' : '立即发布（限1章）');
+      const lines = [
+        `📘 起点当前状态：已发布 ${r.publishedCount || 0} 章（至第 ${r.maxPublished || 0} 章），已定时 ${r.scheduledCount || 0} 章，草稿箱 ${r.draftCount || 0} 章。`,
+        `📚 本地已写到第 ${r.localMax || 0} 章，起点线上水位（已发+已定时）第 ${r.onlineMax || 0} 章。`,
+      ];
+      if (Array.isArray(r.scheduledList) && r.scheduledList.length) {
+        lines.push('⏰ 起点已定时队列：\n' + r.scheduledList.map(s => `  · ${s.title} → ${String(s.publishtime || '').slice(0, 16)}`).join('\n'));
+      }
+      if (Array.isArray(r.draftList) && r.draftList.length) {
+        lines.push('📝 起点草稿箱（排期时自动复用，不重复新建）：\n' + r.draftList.map(d => `  · ${d.title}（${d.words} 起点字）`).join('\n'));
+      }
+      if (r.reviewCapRisk) {
+        lines.push(`⚠️ 新书审核提醒：当前已发+已定时累计约 ${r.totalSubmittedWords} 字（≥5,000字），若新书尚未通过起点首次审核，继续定时会被后台拦下；可先选「仅存草稿箱」存稿，等过审后再一键排期。`);
+      }
+      if (r.newCount > 0) {
+        lines.push(`\n🎯 本次待处理（${modeName}）：共 ${r.newCount} 章（第 ${r.from}–${r.to} 章）`);
+        if (mode === 'schedule' && Array.isArray(r.schedulePlan) && r.schedulePlan.length) {
+          lines.push('📅 拟定定时排期表：\n' + r.schedulePlan.map(s => `  · ${s.title} → ${s.at}`).join('\n') + (r.newCount > r.schedulePlan.length ? '\n  …' : ''));
+        } else {
+          lines.push((r.titles || []).map(t => '  · ' + t).join('\n') + (r.newCount > (r.titles || []).length ? '\n  …' : ''));
+        }
+        $('#pbGo').disabled = false;
+        $('#pbGo').textContent = mode === 'schedule'
+          ? `⏰ 定时排期 ${r.newCount} 章 ▶`
+          : (mode === 'draft' ? `💾 存 ${r.newCount} 章到草稿箱 ▶` : '🚀 立即发布 1 章 ▶');
+      } else {
+        lines.push('\n✅ 起点与本地已同步，暂无待发新章。');
+        $('#pbGo').disabled = true;
+        $('#pbGo').textContent = '📤 暂无新章可发';
+      }
+      showModalResultText('pb', lines.join('\n'));
       return;
     }
     let rw = '';
@@ -1656,8 +1756,9 @@ let PB_STREAM_SLUG = null; // 当前 SSE 属于哪本书（用于弹窗重开时
 function pbCloseStream() { if (PB_STREAM) { try { PB_STREAM.close(); } catch {} PB_STREAM = null; PB_STREAM_SLUG = null; } }
 // 发布进入/结束时切换「停止发布」「发布中」等按钮态；发布中禁用发布类按钮，露出停止按钮。
 function pbSetPublishingUI(on) {
+  const pname = pbPlatform() === 'qidian' ? '起点' : '番茄';
   // 发布也登进统一任务条：跑起来之后作者不用再去弹窗里找「停止发布」
-  if (on) taskStart({ kind: 'publish', label: '发布到番茄' + (CUR && CUR.title ? ' ·《' + CUR.title + '》' : ''), onStop: pbStopPublish, meta: CUR && CUR.slug });
+  if (on) taskStart({ kind: 'publish', label: `发布到${pname}` + (CUR && CUR.title ? ' ·《' + CUR.title + '》' : ''), onStop: pbStopPublish, meta: CUR && CUR.slug });
   else taskEnd('publish');
   const stop = $('#pbStop');
   if (stop) { stop.style.display = on ? '' : 'none'; stop.disabled = !on; stop.textContent = '⏹ 停止发布'; }
@@ -1698,13 +1799,14 @@ function pbAttachStream(slug, header) {
   PB_STREAM = new EventSource(`${API}/api/stream?book=${encodeURIComponent(slug)}`);
   PB_STREAM.addEventListener('log', ev => {
     let e; try { e = JSON.parse(ev.data); } catch { return; }
-    if (e.source !== 'fanqie') return;
+    if (e.source !== 'fanqie' && e.source !== 'qidian') return;
     const tag = e.level === 'error' ? '✖' : e.level === 'act' ? '▶' : '·';
     appendModalResultText('pb', `${tag} ${e.msg}\n`);
     if (TASK.kind === 'publish') taskProgress({ text: e.msg });
     // 发布收尾/停止/异常 → 清状态、复位按钮
     if (/发布结束|重发结束|全部完成|已暂停|已中止|已停止|无新章|发布异常/.test(e.msg)) {
-      appendModalResultText('pb', '\n——（已结束，弹窗不自动关；结果留在这儿。番茄那边稍后刷新可见）——\n');
+      const pname = e.source === 'qidian' ? '起点' : '番茄';
+      appendModalResultText('pb', `\n——（已结束，弹窗不自动关；结果留在这儿。${pname}后台稍后刷新可见）——\n`);
       pbMarkDone(slug);
     }
   });
@@ -1730,14 +1832,17 @@ function pbEditNumsOf(pv) {
 }
 async function pbPublish(limit) {
   $('#pbErr').textContent = '';
-  const warn = limit ? `【联调】只发第一个新章到番茄真实账号《${CUR.title}》，确认？` : `把全部新章发布到番茄真实账号《${CUR.title}》。建卷不可逆、发错改不了，确认配置无误？`;
+  const plat = pbPlatform();
+  const isQd = plat === 'qidian';
+  const qdMode = isQd ? ($('#pbQidianMode')?.value || 'schedule') : '';
+  const qdModeName = qdMode === 'draft' ? '存入草稿箱（可逆）' : (qdMode === 'publish' ? '立即发布（单次最多1章）' : '定时发布（错峰排期）');
+  const warn = isQd
+    ? (limit ? `【起点联调】按「${qdModeName}」处理 1 章到起点《${CUR.title}》，确认？` : `按「${qdModeName}」处理待发章节到起点《${CUR.title}》，确认配置无误？`)
+    : (limit ? `【联调】只发第一个新章到番茄真实账号《${CUR.title}》，确认？` : `把全部新章发布到番茄真实账号《${CUR.title}》。建卷不可逆、发错改不了，确认配置无误？`);
   if (!confirm(warn)) return;
-  // 覆盖线上已发布章不可逆（读者已经看过）。服务端超阈值会中止并要一个明确放行，这道确认就是那个放行：
-  // 把要覆盖的章号摆出来，作者点头才带 confirmRewrites 发。
-  // 【别删】没有它，「同步 N 个重写章」按钮点了必被服务端拦死，UI 再无别的路可走。
   let confirmRewrites = false;
   const pv = PB_PREVIEW && PB_PREVIEW.slug === CUR.slug ? PB_PREVIEW.data : null;
-  if (!limit && pv && pbEditCountOf(pv) > pbRwLimitOf(pv)) {
+  if (!isQd && !limit && pv && pbEditCountOf(pv) > pbRwLimitOf(pv)) {
     const nums = pbEditNumsOf(pv);
     const shown = nums.slice(0, 40).join('、') + (nums.length > 40 ? ` …（共 ${nums.length} 章）` : '');
     const okRw = confirm(`⚠️ 不可逆：本次会用本地正文【覆盖番茄线上已发布的 ${nums.length} 章】，读者已经看过的内容会被改掉。\n\n涉及章号：第 ${shown} 章\n\n确认覆盖？（取消 → 可先关掉「同步重写章」/「补发未记账章」，只发新章）`);
@@ -1747,13 +1852,15 @@ async function pbPublish(limit) {
   const slug = CUR.slug;
   try {
     if (!await pbSave()) return;
-    await api('/api/book/publish', 'POST', { book: slug, limit: limit || 0, confirmRewrites });
-    // 标记这本书正在发布（书卡徽标 + 停止按钮 + 关弹窗后可回来）
+    const payload = isQd
+      ? { book: slug, limit: limit || 0, mode: qdMode, draft: qdMode === 'draft' }
+      : { book: slug, limit: limit || 0, confirmRewrites };
+    await api('/api/book/publish', 'POST', payload);
     PUBLISHING.add(slug); renderShelf();
     pbSetPublishingUI(true);
-    if (TASK.kind === 'publish') taskProgress({ label: (limit ? '试发 1 章到番茄' : '发布到番茄') + (CUR && CUR.title ? ' ·《' + CUR.title + '》' : '') });
-    // 不关弹窗——发布进度实时滚在弹窗里 + 结果区
-    pbAttachStream(slug, limit ? '🧪 已开始试发 1 章，进度：\n' : '⏳ 已开始发布，进度：\n');
+    const pname = isQd ? '起点' : '番茄';
+    if (TASK.kind === 'publish') taskProgress({ label: (limit ? `试发 1 章到${pname}` : `发布到${pname}`) + (CUR && CUR.title ? ' ·《' + CUR.title + '》' : '') });
+    pbAttachStream(slug, limit ? `🧪 已开始${pname}试发 1 章，进度：\n` : `⏳ 已开始${pname}发布，进度：\n`);
     toast(limit ? '已开始试发 1 章，进度见下方' : '已开始发布，进度见下方');
   } catch (e) {
     // 启动失败：清状态、恢复所有按钮，绝不卡死

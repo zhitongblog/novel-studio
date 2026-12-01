@@ -8,7 +8,10 @@ import { setBookPublish, parseTotalWords } from './books.mjs';
 import { loadBooks } from './store.mjs';
 import { assertPlatform } from './platform.mjs';
 import { scheduleThroughDate, coverDays, updateCadence } from './cadence.mjs';
-import { getQidianMaxChapter, publishChapterToQidian } from './qidian.mjs';
+import {
+  getQidianMaxChapter, publishChapterToQidian, planQidianSchedule, formatQidianTitle,
+  stopQidianPublish, isQidianStopping, clearQidianStop,
+} from './qidian.mjs';
 
 // —— 排期起始日 ——
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
@@ -899,23 +902,35 @@ export async function publishToFanqie(book, { limit = 0, confirmRewrites = false
 // 中途失败也不会把已发的那些漏记成"没发"。
 // ══════════════════════════════════════════════════════════════════
 
-// 读线上章号 + 两道防重发闸。返回 { ok, onlineMax, blocked?, reason? }
-async function qidianOnlineMax(book, pc, onLog) {
-  const r = await getQidianMaxChapter({ profilePath: pc.profilePath, cbid: pc.bookId, onLog });
+// 读线上章号与起点完整状态（已发布/已定时/草稿箱）+ 两道防重发闸。
+async function qidianOnlineMax(book, pc, onLog, { client = null } = {}) {
+  const r = await getQidianMaxChapter({ profilePath: pc.profilePath, cbid: pc.bookId, client, onLog });
   if (!r.ok) return { ok: false, blocked: true, reason: r.error || '起点页面无效' };
   const read = Number.isFinite(Number(r.maxChapter)) ? Number(r.maxChapter) : 0;
   const floor = pc.publishedMax || 0;
   const onlineMax = Math.max(read, floor);
   if (floor > read) {
-    onLog({ level: 'warn', msg: `⚠️ 起点实时只读到第 ${read} 章，记录显示已发到第 ${floor} 章——按第 ${floor} 章兜底，避免重复发布` });
+    onLog({ level: 'warn', msg: `⚠️ 起点实时只读到第 ${read} 章，记录显示已发/已定时到第 ${floor} 章——按第 ${floor} 章兜底，避免重复发布` });
   }
   if (onlineMax === 0 && (pc.lastPublishAt || 0) > 0) {
     return { ok: false, blocked: true, reason: '该书之前发布过，这次却读到起点 0 章——疑似页面未加载完/读取异常，已中止以防从第1章重复发布，请重试' };
   }
-  return { ok: true, onlineMax, read, floored: floor > read };
+  return {
+    ok: true,
+    onlineMax,
+    read,
+    floored: floor > read,
+    maxPublished: r.maxPublished || 0,
+    maxScheduled: r.maxScheduled || 0,
+    published: r.published || [],
+    scheduled: r.scheduled || [],
+    drafts: r.drafts || [],
+    latestScheduleAt: r.latestScheduleAt || '',
+    totalSubmittedWords: r.totalSubmittedWords || 0,
+  };
 }
 
-// 预览：起点到第几章、本地到第几章、将发哪些（只读，不发）
+// 预览：起点已发布/已定时/草稿箱现状 + 本地待发章 + 拟定定时排期表（只读，不碰线上）
 export async function previewQidian(book, { onLog = () => {} } = {}) {
   assertPlatform(book, 'qidian');
   const pc = book.publish || {};
@@ -924,74 +939,199 @@ export async function previewQidian(book, { onLog = () => {} } = {}) {
   const m = await qidianOnlineMax(book, pc, onLog);
   const all = loadPublishChapters(book);
   const localMax = all.length ? all[all.length - 1].num : 0;
-  if (!m.ok) return { ok: false, blocked: true, reason: m.reason, onlineMax: null, localMax, newCount: 0 };
+  if (!m.ok) return { ok: false, platform: 'qidian', blocked: true, reason: m.reason, onlineMax: null, localMax, newCount: 0 };
+
   const newCh = all.filter(c => c.num > m.onlineMax);
+  const draftNums = new Set((m.drafts || []).map(d => d.num).filter(n => n > 0));
+  const mode = pc.qidianMode || 'schedule';
+  const perDay = Math.max(1, Math.min(4, parseInt(pc.chaptersPerDay, 10) || 2));
+  const schedulePlan = mode === 'schedule'
+    ? planQidianSchedule(newCh, {
+      startDate: pc.scheduledStartDate || '',
+      timeStr: pc.scheduledTime || '',
+      chaptersPerDay: perDay,
+      latestScheduleAt: m.latestScheduleAt || '',
+    })
+    : [];
+
+  // 新书审核提醒：已发布 <= 1 章且累计已发+已定时 >= 5000 字时，起点可能尚未过新书审，提前预警
+  const reviewCapRisk = (m.published.length <= 2) && (m.totalSubmittedWords >= 5000);
+
   return {
-    ok: true, platform: 'qidian',
-    onlineMax: m.onlineMax, onlineRead: m.read, floored: m.floored, localMax,
+    ok: true,
+    platform: 'qidian',
+    onlineMax: m.onlineMax,
+    onlineRead: m.read,
+    floored: m.floored,
+    maxPublished: m.maxPublished,
+    maxScheduled: m.maxScheduled,
+    publishedCount: m.published.length,
+    scheduledCount: m.scheduled.length,
+    draftCount: m.drafts.length,
+    scheduledList: m.scheduled.map(s => ({ num: s.num, title: s.title, publishtime: s.publishtime })),
+    draftList: m.drafts.map(d => ({ num: d.num, title: d.title, ccid: d.ccid, words: d.words })),
+    latestScheduleAt: m.latestScheduleAt,
+    totalSubmittedWords: m.totalSubmittedWords,
+    reviewCapRisk,
+    localMax,
+    mode,
+    chaptersPerDay: perDay,
     newCount: newCh.length,
-    from: newCh[0]?.num || null, to: newCh[newCh.length - 1]?.num || null,
-    titles: newCh.slice(0, 5).map(c => c.title),
+    from: newCh[0]?.num || null,
+    to: newCh[newCh.length - 1]?.num || null,
+    titles: newCh.slice(0, 8).map(c => formatQidianTitle(c.num, c.title) + (draftNums.has(c.num) ? ' [草稿箱已有·直接复用]' : '')),
+    schedulePlan: schedulePlan.slice(0, 12),
   };
 }
 
-// 真发：逐章发到起点。
-// draft=true 时只存草稿（可逆，用来验证整条链路）；默认 false = 真发布。
-export async function publishToQidian(book, { limit = 0, draft = false, onLog = () => {} } = {}) {
+// 真发：逐章发布/定时/存草稿到起点。
+// 反风控纪律：
+//   - 默认走 mode='schedule'（起点后台原生定时发布，错峰不扎堆）或 mode='draft'（仅存草稿箱，100%可逆）；
+//   - mode='publish'（立即发布）强制单次最多 1 章，绝不在几分钟内连续点击立即发布；
+//   - 草稿箱已有对应章号时直接复用 ccid，不制造重复草稿；
+//   - 命中新书 5000 字未过审上限时体面中止，不硬顶重试；
+//   - 复用同一个 UnzooClient、章间使用 8–18s 拟人随机间隔，支持外部 stopQidianPublish 中断。
+export async function publishToQidian(book, { limit = 0, mode = '', draft = false, onLog = () => {} } = {}) {
   assertPlatform(book, 'qidian');
   const pc = book.publish || {};
   if (!pc.profilePath) throw new Error('未配置起点账号(Unzoo profilePath)');
   if (!pc.bookId) throw new Error('未配置起点 CBID');
 
-  onLog({ level: 'act', msg: '读取起点当前最大章号…' });
-  const m = await qidianOnlineMax(book, pc, onLog);
+  const cbid = String(pc.bookId);
+  clearQidianStop(cbid);
+
+  const effectiveMode = draft ? 'draft' : (mode || pc.qidianMode || 'schedule');
+  const modeLabel = effectiveMode === 'schedule' ? '定时发布' : (effectiveMode === 'publish' ? '立即发布' : '存草稿箱');
+  const client = new UnzooClient(pc.profilePath, onLog, 'write.qq.com', '起点作家专区', 'https://write.qq.com/portal/dashboard/books');
+
+  onLog({ level: 'act', msg: `读取起点当前状态（模式：${modeLabel}）…` });
+  const m = await qidianOnlineMax(book, pc, onLog, { client });
   if (!m.ok) {
     onLog({ level: 'error', msg: '⛔ 已中止发布：' + m.reason });
-    return { ok: false, blocked: true, reason: m.reason, published: 0 };
+    return { ok: false, blocked: true, status: 'blocked', reason: m.reason, published: 0 };
   }
-  onLog({ level: 'info', msg: `起点已发到第 ${m.onlineMax} 章` });
 
   const all = loadPublishChapters(book);
-  let newCh = all.filter(c => c.num > m.onlineMax);
-  if (!newCh.length) {
-    onLog({ level: 'info', msg: '没有新章可发' });
-    return { ok: true, onlineMax: m.onlineMax, attempted: 0, published: 0 };
+  // 草稿箱里已有的章：若本次是 draft 模式则跳过已存在草稿；若是 schedule/publish 模式则直接复用该 ccid
+  const draftByNum = new Map();
+  for (const d of (m.drafts || [])) {
+    if (d.num > 0 && !draftByNum.has(d.num)) draftByNum.set(d.num, d);
   }
-  if (limit > 0) newCh = newCh.slice(0, limit);
-  onLog({ level: 'info', msg: `将${draft ? '存草稿' : '发布'} ${newCh.length} 章：第 ${newCh[0].num}–${newCh[newCh.length - 1].num} 章` });
 
-  const interval = Math.max(0, Number(pc.intervalSeconds) || 3) * 1000;
-  let published = 0, lastChapter = null, error = null;
-  for (const c of newCh) {
-    try {
-      const r = await publishChapterToQidian({
-        profilePath: pc.profilePath, cbid: pc.bookId,
-        title: c.title, content: c.content,
-        mode: draft ? 'draft' : 'publish', confirm: true, onLog,
-      });
-      if (!r.ok) { error = `第 ${c.num} 章${draft ? '存草稿' : '发布'}结果不确定`; break; }
-      published++; lastChapter = { num: c.num, title: c.title };
-      // 发一章记一章：中途失败也不会把已发的漏记成"没发"，下次续发才不会重复。
-      // 草稿不记账——它还没上线，记了会让下次预览误以为线上已有这章。
-      if (!draft) {
-        try {
-          const patch = { lastPublishAt: Date.now(), publishedMax: c.num };
-          setBookPublish(book.slug, patch);
-          const hs = loadPublishedHashes(book);
-          if (c.hash) hs[String(c.num)] = c.hash;
-          savePublishedHashes(book, hs);
-        } catch {}
-      }
-    } catch (e) {
-      error = `第 ${c.num} 章失败：${String(e?.message || e)}`;
-      onLog({ level: 'error', msg: error });
-      break;
-    }
-    if (interval) await new Promise(r => setTimeout(r, interval));
+  let newCh = all.filter(c => c.num > m.onlineMax);
+  if (effectiveMode === 'draft') {
+    newCh = newCh.filter(c => !draftByNum.has(c.num));
   }
-  onLog({ level: published === newCh.length ? 'info' : 'warn',
-    msg: `${draft ? '存草稿' : '发布'}完成：${published}/${newCh.length} 章` });
-  return { ok: !error, onlineMax: m.onlineMax, attempted: newCh.length, published, lastChapter, draft, error };
+  if (!newCh.length) {
+    onLog({ level: 'info', msg: effectiveMode === 'draft' ? '没有需要新存草稿的章节（均已发/已定时/在草稿箱）' : '没有新章可发' });
+    return { ok: true, status: 'idle', onlineMax: m.onlineMax, attempted: 0, published: 0 };
+  }
+
+  // 反风控护栏：立即发布严禁连续多章连发
+  if (effectiveMode === 'publish' && newCh.length > 1) {
+    onLog({ level: 'warn', msg: '🛡️ 起点反风控保护：立即发布单次最多发 1 章（避免短时间扎堆连发）。多章请改用「定时发布」或「仅存草稿箱」。本次只发第 ' + newCh[0].num + ' 章。' });
+    newCh = newCh.slice(0, 1);
+  } else if (limit > 0) {
+    newCh = newCh.slice(0, limit);
+  }
+
+  const perDay = Math.max(1, Math.min(4, parseInt(pc.chaptersPerDay, 10) || 2));
+  const schedulePlan = effectiveMode === 'schedule'
+    ? planQidianSchedule(newCh, {
+      startDate: pc.scheduledStartDate || '',
+      timeStr: pc.scheduledTime || '',
+      chaptersPerDay: perDay,
+      latestScheduleAt: m.latestScheduleAt || '',
+    })
+    : [];
+
+  onLog({
+    level: 'info',
+    msg: `准备${modeLabel} ${newCh.length} 章：第 ${newCh[0].num}–${newCh[newCh.length - 1].num} 章` +
+      (schedulePlan.length ? `（排期：${schedulePlan[0].at} → ${schedulePlan[schedulePlan.length - 1].at}）` : ''),
+  });
+
+  // 章间拟人间隔：最少 8 秒，默认 12 秒，再叠加 0–6 秒随机抖动
+  const baseIntervalSec = Math.max(8, Number(pc.intervalSeconds) || 12);
+  let published = 0, lastChapter = null, error = null, status = 'done', reviewCapHit = false;
+
+  try {
+    for (let idx = 0; idx < newCh.length; idx++) {
+      if (isQidianStopping(cbid)) {
+        status = 'stopped';
+        onLog({ level: 'warn', msg: '⏹ 收到停止指令，已优雅停止（已完成 ' + published + ' 章）' });
+        break;
+      }
+
+      const c = newCh[idx];
+      const qdTitle = formatQidianTitle(c.num, c.title);
+      const slot = schedulePlan[idx] || null;
+      const existingDraft = draftByNum.get(c.num);
+
+      try {
+        const r = await publishChapterToQidian({
+          profilePath: pc.profilePath,
+          cbid,
+          title: qdTitle,
+          content: c.content,
+          mode: effectiveMode,
+          scheduleDate: slot ? slot.date : '',
+          scheduleTime: slot ? slot.time : '',
+          existingDraftCcid: existingDraft ? existingDraft.ccid : '',
+          confirm: true,
+          client,
+          onLog,
+        });
+
+        if (r.reviewCapHit) {
+          reviewCapHit = true;
+          status = 'review_cap';
+          error = r.toast || '命中起点新书 5,000 字/5 章审核上限（已安全留在草稿箱，等过审后继续）';
+          break;
+        }
+        if (!r.ok) {
+          status = 'error';
+          error = `第 ${c.num} 章${modeLabel}未确认成功：${r.toast || '未知原因'}`;
+          onLog({ level: 'error', msg: error });
+          break;
+        }
+
+        published++;
+        lastChapter = { num: c.num, title: qdTitle, publishtime: r.publishtime || (slot ? slot.at : '') };
+
+        // 发一章记一章（草稿箱不推高 publishedMax，避免下次排期跳过它）
+        if (effectiveMode !== 'draft') {
+          try {
+            const patch = { lastPublishAt: Date.now(), publishedMax: Math.max(pc.publishedMax || 0, c.num) };
+            if (slot?.date) patch.scheduledThrough = slot.date;
+            setBookPublish(book.slug, patch);
+            const hs = loadPublishedHashes(book);
+            if (c.hash) hs[String(c.num)] = c.hash;
+            savePublishedHashes(book, hs);
+          } catch {}
+        }
+      } catch (e) {
+        status = 'error';
+        error = `第 ${c.num} 章失败：${String(e?.message || e)}`;
+        onLog({ level: 'error', msg: error });
+        break;
+      }
+
+      if (idx + 1 < newCh.length) {
+        const waitMs = Math.round((baseIntervalSec + Math.random() * 6) * 1000);
+        onLog({ level: 'info', msg: `⏳ 拟人间隔 ${Math.round(waitMs / 1000)} 秒后处理下一章…` });
+        await new Promise(r => setTimeout(r, waitMs));
+      }
+    }
+  } finally {
+    clearQidianStop(cbid);
+  }
+
+  onLog({
+    level: (!error && status === 'done') ? 'info' : 'warn',
+    msg: `起点${modeLabel}结束：成功 ${published}/${newCh.length} 章${reviewCapHit ? '（命中新书5000字审核上限，已安全存草稿暂停）' : ''}${error && !reviewCapHit ? '，' + error : ''}`,
+  });
+  return { ok: !error || reviewCapHit, status, reviewCapHit, onlineMax: m.onlineMax, attempted: newCh.length, published, lastChapter, mode: effectiveMode, draft: effectiveMode === 'draft', error };
 }
 
 // ── 番茄「短故事（短篇）」一键合成发布/存草稿 ─────────────────────

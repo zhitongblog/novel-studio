@@ -4080,22 +4080,27 @@ export async function listProfiles() {
       dir: pp.path.split(/[\\/]/).pop() || '',
       running: false,
       fanqie: [],
+      qidian: [],
     });
   }
 
-  // 2) 叠加标签页信息（哪些账号在跑、哪些开了番茄页/对应 bookId）
+  // 2) 叠加标签页信息（哪些账号在跑、哪些开了番茄/起点页及对应 bookId/CBID）
   let tabs = [];
   try { const data = await unzooCallTool('tab_list', {}); tabs = data?.tabs || []; }
   catch (e) { if (!byPath.size) return { ok: false, error: e.message || String(e), profiles: [] }; }
   for (const t of tabs) {
     const p = t.profile_path;
     if (!p) continue;
-    if (!byPath.has(p)) byPath.set(p, { path: p, name: p.split(/[\\/]/).pop() || p, dir: p.split(/[\\/]/).pop() || '', running: true, fanqie: [] });
+    if (!byPath.has(p)) byPath.set(p, { path: p, name: p.split(/[\\/]/).pop() || p, dir: p.split(/[\\/]/).pop() || '', running: true, fanqie: [], qidian: [] });
     const entry = byPath.get(p);
     entry.running = true;
     if (t.url && t.url.includes('fanqienovel.com')) {
       const m = t.url.match(/\/(\d{6,})(?:[/?]|$)/);
       entry.fanqie.push({ url: t.url, bookId: m ? m[1] : '' });
+    }
+    if (t.url && t.url.includes('write.qq.com')) {
+      const m = t.url.match(/CBID\/(\d+)/i);
+      entry.qidian.push({ url: t.url, cbid: m ? m[1] : '' });
     }
   }
 
