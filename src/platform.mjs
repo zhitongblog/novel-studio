@@ -14,6 +14,7 @@
 export const PLATFORMS = {
   fanqie: { key: 'fanqie', name: '番茄小说', idField: 'bookId', idLabel: 'bookId' },
   qidian: { key: 'qidian', name: '起点中文网', idField: 'bookId', idLabel: 'CBID' },
+  qimao:  { key: 'qimao',  name: '七猫中文网', idField: 'bookId', idLabel: 'bookId' },
 };
 
 export function platformName(key) {
