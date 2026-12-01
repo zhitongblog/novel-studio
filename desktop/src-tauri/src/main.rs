@@ -26,6 +26,110 @@ struct Sidecar(Mutex<Option<Child>>);
 
 const ENGINE_PORT: &str = "8799";
 
+// ── 单实例互斥锁（防止重复双击多开导致互杀 8799 引擎与 WebView2 锁冲突闪退）──
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    type HWND = *mut c_void;
+    type HANDLE = *mut c_void;
+    type LPARAM = isize;
+    type BOOL = i32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(lp_mutex_attributes: *const c_void, b_initial_owner: BOOL, lp_name: *const u16) -> HANDLE;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h_object: HANDLE) -> BOOL;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
+        fn EnumWindows(lp_enum_func: unsafe extern "system" fn(HWND, LPARAM) -> BOOL, l_param: LPARAM) -> BOOL;
+        fn GetWindowTextW(h_wnd: HWND, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn IsWindowVisible(h_wnd: HWND) -> BOOL;
+        fn IsIconic(h_wnd: HWND) -> BOOL;
+        fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> BOOL;
+        fn SetForegroundWindow(h_wnd: HWND) -> BOOL;
+    }
+
+    pub struct Guard(HANDLE);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0); }
+            }
+        }
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe extern "system" fn enum_find_storyalter(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title.starts_with("StoryAlter") {
+                *(lparam as *mut HWND) = hwnd;
+                return 0; // found -> stop enumeration
+            }
+        }
+        1
+    }
+
+    fn focus_existing_window() {
+        unsafe {
+            let exact = to_wide("StoryAlter · AI 故事工作室");
+            let mut hwnd = FindWindowW(std::ptr::null(), exact.as_ptr());
+            if hwnd.is_null() {
+                EnumWindows(enum_find_storyalter, (&mut hwnd as *mut HWND) as LPARAM);
+            }
+            if !hwnd.is_null() {
+                let cmd = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
+                ShowWindow(hwnd, cmd);
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    /// 抢占命名互斥体。若已有实例在运行，自动唤起已有窗口并返回 None。
+    pub fn acquire() -> Option<Guard> {
+        let name = to_wide("Local\\StoryAlterDesktopSingleInstance");
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if handle.is_null() {
+                // 创建失败时不阻断正常启动
+                return Some(Guard(std::ptr::null_mut()));
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(handle);
+                focus_existing_window();
+                return None;
+            }
+            Some(Guard(handle))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod single_instance {
+    pub struct Guard;
+    pub fn acquire() -> Option<Guard> {
+        Some(Guard)
+    }
+}
+
 // 解析引擎入口 bin/novel.mjs 的路径，按优先级尝试多个候选位置：
 // 1) 环境变量 NOVEL_STUDIO_ENGINE 覆盖
 // 2) 打包后：Tauri 资源目录 <resource_dir>/engine/bin/novel.mjs（v2 标准）
@@ -165,6 +269,11 @@ fn start_engine(resource_dir: Option<PathBuf>) -> Option<Child> {
 }
 
 fn main() {
+    let _single_instance = match single_instance::acquire() {
+        Some(guard) => guard,
+        None => return,
+    };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![pick_folder])
