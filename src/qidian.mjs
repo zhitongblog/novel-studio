@@ -348,6 +348,8 @@ export async function getQidianBookState({ profilePath, cbid, client: extClient,
   if (!cbid) throw new Error('缺少起点 CBID');
   const client = extClient || new UnzooClient(profilePath || null, onLog || null, HOST, '起点作家专区', BOOKS_URL);
   await ensureOnBookEditor(client, cbid, log);
+  // 若上一次中断遗留了未关闭的发布弹窗，先清理掉，避免遮挡后续点击
+  await client.evaluate(`(function(){ var c = document.querySelector('.modal-send-confrim .btn-send-cancel'); if (c && c.getBoundingClientRect().width > 0) c.click(); return 1; })()`);
   const apiData = await fetchQidianChapterApis(client, cbid);
 
   const vols = apiData?.vols?.result?.volumes || [];
@@ -528,7 +530,7 @@ async function pickQidianScheduleDateTime(client, scheduleDate, scheduleTime, lo
           var d = document.querySelector('.choose-date-time input[type="date"]');
           var pop = d ? document.getElementById(d.getAttribute('data-target')) : null;
           if (!pop) return 'NO_POP';
-          var cell = pop.querySelector('a.ui-date-item[data-date=' + ${JSON.stringify(scheduleDate)} + ']');
+          var cell = pop.querySelector('a.ui-date-item[data-date="' + ${JSON.stringify(scheduleDate)} + '"]');
           if (cell) { cell.click(); return 'PICKED'; }
           var curYM = (pop.querySelector('.ui-date-switch')||{}).textContent || '';
           var wantYM = ${JSON.stringify(scheduleDate.slice(0, 7))};
@@ -617,6 +619,8 @@ export async function publishChapterToQidian({
 
   const client = extClient || new UnzooClient(profilePath || null, onLog || null, HOST, '起点作家专区', BOOKS_URL);
   await ensureOnBookEditor(client, cbid, log);
+  // 若上一次中断遗留了未关闭的发布弹窗，先清理掉，避免遮挡后续点击
+  await client.evaluate(`(function(){ var c = document.querySelector('.modal-send-confrim .btn-send-cancel'); if (c && c.getBoundingClientRect().width > 0) c.click(); return 1; })()`);
 
   // 1) 打开已有草稿，或点击「新建章节」进入空白编辑态
   let ccid = String(existingDraftCcid || '');
