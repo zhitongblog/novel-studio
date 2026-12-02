@@ -702,17 +702,17 @@ export async function publishChapterToQidian({
     };
   }
 
-  // 4) 点击右上角【发布】打开确认弹窗（若首章弹《阅文集团作家创作须知》，先点同意再点一次发布）
+  // 4) 点击右上角【发布】或【已定时】（已定时章改期复用）打开确认弹窗（若首章弹《阅文集团作家创作须知》，先点同意再点一次）
   const openPublishModal = async () => {
     const r = await client.evaluate(`(function(){
       var btn = Array.from(document.querySelectorAll('.ne-header button.ui-button-primary, button.ui-button-primary'))
-        .find(function(x){ return (x.textContent||'').trim() === '发布' && x.getBoundingClientRect().width > 0; });
+        .find(function(x){ return /^(发布|已定时)$/.test((x.textContent||'').trim()) && x.getBoundingClientRect().width > 0; });
       if (!btn) return 'notfound';
       if (btn.disabled) return 'disabled';
       btn.click();
       return 'ok';
     })()`);
-    if (r !== 'ok') throw new Error(`【发布】按钮不可点：${r}`);
+    if (r !== 'ok') throw new Error(`【发布/已定时】按钮不可点：${r}`);
     await humanPause(1200, 1800);
 
     // 检查是否弹了首次发布的《阅文集团作家创作须知》
@@ -730,7 +730,7 @@ export async function publishChapterToQidian({
       await humanPause(1500, 2200);
       await client.evaluate(`(function(){
         var btn = Array.from(document.querySelectorAll('.ne-header button.ui-button-primary, button.ui-button-primary'))
-          .find(function(x){ return (x.textContent||'').trim() === '发布' && x.getBoundingClientRect().width > 0; });
+          .find(function(x){ return /^(发布|已定时)$/.test((x.textContent||'').trim()) && x.getBoundingClientRect().width > 0; });
         if (btn) btn.click();
         return !!btn;
       })()`);

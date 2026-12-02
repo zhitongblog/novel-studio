@@ -2136,6 +2136,44 @@ function flRenderReport(r) {
   if (r.note) lines.push('', '— 可发给编辑的完结说明 —', r.note);
   out.textContent = lines.join('\n'); out.scrollTop = 0;
 }
+$('#flLogicAudit').addEventListener('click', async () => {
+  if (!CUR) return;
+  const btn = $('#flLogicAudit'); const old = btn.textContent; btn.disabled = true; btn.textContent = '体检中…';
+  $('#flErr').textContent = '';
+  const out = $('#flClosureOut'); out.style.display = ''; out.textContent = '⏳ 正在扫描全书逻辑、AI 痕迹与未同步精修章…\n';
+  try {
+    const r = await api('/api/book/pre-finish-audit', 'POST', { book: CUR.slug });
+    const lines = [];
+    lines.push(r.readyToFinish
+      ? '【完结前体检通过】未发现阻塞项，可人工前往平台确认申请完结（软件绝不自动提交完结）。'
+      : '【严禁直接申请完结】检测到以下阻塞项，必须先修复并同步到平台：');
+    lines.push('');
+    for (const b of (r.blockers || [])) lines.push(`❌ ${b}`);
+    const lg = r.logic || {};
+    lines.push(`📚 扫描范围：共 ${lg.chapterCount || 0} 章（最大第 ${lg.maxChapter || 0} 章）`);
+    lines.push(r.unsyncedCount > 0
+      ? `⚠️ 未同步精修章：${r.unsyncedCount} 章（来源：${r.unsyncedSource}）→ 第 ${(r.unsyncedChapters || []).slice(0, 20).join('、')}${r.unsyncedCount > 20 ? '…' : ''} 章`
+      : '✅ 未同步精修章：0 章（本地与平台一致）');
+    lines.push((lg.missingNums || []).length
+      ? `⚠️ 缺失章号：${lg.missingNums.slice(0, 20).join('、')}`
+      : '✅ 章节连号：无缺章');
+    lines.push((lg.resurrections || []).length
+      ? `❌ 疑似死而复生：${lg.resurrections.map(x => `${x.name}(第${x.diedAt}章死→第${x.laterChapters.slice(0, 5).join(',')}章再出场)`).join('；')}`
+      : '✅ 角色生死逻辑：未发现死而复生穿帮');
+    lines.push((lg.duplicateParagraphs || []).length
+      ? `⚠️ 重复段落：${lg.duplicateParagraphs.slice(0, 10).map(x => `第${x.num}章(${x.count}处)`).join('、')}`
+      : '✅ 段落查重：无重复段');
+    const aiCnt = lg.aiSymbols?.flaggedChapters?.length || 0;
+    lines.push(aiCnt > 0
+      ? `⚠️ AI 符号/套话命中：${aiCnt} 章（如第 ${lg.aiSymbols.flaggedChapters.slice(0, 12).map(x => x.num).join('、')} 章）`
+      : '✅ AI 痕迹符号：全书清零');
+    lines.push(lg.finale?.ok
+      ? '✅ 完本产物：尾声/完本感言与收尾标记齐备'
+      : `❌ 完本产物缺失：${(lg.finale?.missing || []).join('、')}`);
+    out.textContent = lines.join('\n'); out.scrollTop = 0;
+  } catch (e) { $('#flErr').textContent = '逻辑体检失败：' + e.message; out.textContent = ''; }
+  finally { btn.disabled = false; btn.textContent = old; }
+});
 $('#flReport').addEventListener('click', async () => {
   if (!CUR) return;
   const btn = $('#flReport'); const old = btn.textContent; btn.disabled = true; btn.textContent = '对账中…（读番茄约10秒）';

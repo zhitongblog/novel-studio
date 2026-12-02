@@ -462,18 +462,20 @@ export async function previewPublish(book, { onLog = () => {} } = {}) {
 // 重发修正：把番茄上【已存在】的 from..to 章，用本地(已清洗)正文【编辑替换】。修"发错内容"用。
 // limit>0 时只改前 N 章（先试1章再全改）。
 // dates：可选 { 章号: 'YYYY-MM-DD' }——编辑时顺带把这些已排期章改到指定发布日（修排期断档用）。
-export async function republishRange(book, { from, to, limit = 0, dates = null, dateOnly = false, onLog = () => {} } = {}) {
+export async function republishRange(book, { from, to, limit = 0, dates = null, dateOnly = false, intervalSeconds = 0, onLog = () => {} } = {}) {
   const pc = book.publish || {};
   if (!pc.profilePath) throw new Error('未配置番茄账号(Unzoo profilePath)');
   if (!pc.bookId) throw new Error('未配置番茄 bookId');
   // ⚡ 列表页直接改定时时间（POST /api/author/article/modify_timer/v0/）：不进编辑器、不占每日5本连载作品更新名额、不耗修改字数额度
+  // 🛡️ 2026-12-02 加固：按移动方向自动选升序/降序避免先挤爆目标日字数上限、每次请求节流 160ms 防 -100、并校验最终章序严格递增
   if (dateOnly && dates) {
-    onLog({ level: 'act', msg: `⚡ 列表页直接修改番茄第 ${from}–${to} 章定时时间（不进编辑器、不占更新名额）…` });
+    onLog({ level: 'act', msg: `⚡ 列表页直接修改番茄第 ${from}–${to} 章定时时间（含节流防限频与章序校验）…` });
     const client = new UnzooClient(pc.profilePath, onLog);
     await client.ensureTabId();
     const key = '__ns_mod_timer_' + Date.now();
     await client.evaluate(`(function(){
       window[${JSON.stringify(key)}] = "PENDING";
+      function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
       function postForm(url, body) {
         return new Promise((resolve) => {
           var xhr = new XMLHttpRequest();
@@ -486,11 +488,7 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
           xhr.send(body);
         });
       }
-      async function run() {
-        var api = "https://fanqienovel.com/api/author";
-        var cm = "aid=2503&app_name=muye_novel";
-        var bid = ${JSON.stringify(String(pc.bookId))};
-        var dateMap = ${JSON.stringify(dates)};
+      async function fetchPending(api, cm, bid) {
         var vj = await fetch(api + "/volume/volume_list/v1?" + cm + "&book_id=" + bid, {credentials:"include"}).then(r=>r.json());
         var vols = (vj && vj.data && (vj.data.volume_list || vj.data.list || vj.data.volumes)) || [];
         var items = [];
@@ -502,12 +500,24 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
           var cj0 = await fetch(api + "/chapter/chapter_list/v1?" + cm + "&book_id=" + bid + "&page_index=0&page_count=100&status=0", {credentials:"include"}).then(r=>r.json());
           items = (cj0 && cj0.data && cj0.data.item_list) || [];
         }
-        items = items.filter(c => c.display_status === 10).map(c => {
+        return items.filter(c => c.display_status === 10).map(c => {
           var num = parseInt(String(c.title).replace(/^[^0-9]+/, ""), 10) || 0;
           return { ...c, num: num };
-        }).filter(c => c.num >= ${Number(from)} && c.num <= ${Number(to)} && dateMap[c.num]).sort((a,b) => b.num - a.num);
-        var ok = 0, rejected = [];
+        });
+      }
+      async function run() {
+        var api = "https://fanqienovel.com/api/author";
+        var cm = "aid=2503&app_name=muye_novel";
+        var bid = ${JSON.stringify(String(pc.bookId))};
+        var dateMap = ${JSON.stringify(dates)};
+        var allItems = await fetchPending(api, cm, bid);
+        var items = allItems.filter(c => c.num >= ${Number(from)} && c.num <= ${Number(to)} && dateMap[c.num]);
         var hhmm = ${JSON.stringify(String(pc.scheduledTime || '08:00').slice(0, 5))};
+        var firstTarget = items.length ? Math.floor(Date.parse(String(dateMap[items[0].num]).slice(0, 10) + "T" + hhmm + ":00+08:00") / 1000) : 0;
+        var movingEarlier = items.length > 0 && firstTarget < Number(items[0].timer_time || 0);
+        // 往前拉用升序（先腾出早日配额），往后推用降序（先腾出晚日配额）
+        items.sort((a, b) => movingEarlier ? (a.num - b.num) : (b.num - a.num));
+        var ok = 0, rejected = [];
         for (var c of items) {
           var ymd = String(dateMap[c.num]).slice(0, 10);
           var targetTs = Math.floor(Date.parse(ymd + "T" + hhmm + ":00+08:00") / 1000);
@@ -515,23 +525,30 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
             targetTs = Math.floor((Date.now() + 2400 * 1000) / 1000);
           }
           if (Number(c.timer_time) === targetTs) { ok++; continue; }
+          await sleep(160);
           var body = cm + "&book_id=" + bid + "&item_id=" + c.item_id + "&timer_type=1&timer_time=" + targetTs + "&preview_type=2&preview_content=%5B%5D";
           var r = await postForm("/api/author/article/modify_timer/v0/?" + cm, body);
           if (r && r.code === 0) ok++;
           else rejected.push({ num: c.num, reason: (r && r.message) || ("code=" + (r && r.code)) });
         }
-        window[${JSON.stringify(key)}] = JSON.stringify({ attempted: items.length, published: ok, rejected });
+        // 改期后校验全部待发章序是否严格单调递增
+        var after = (await fetchPending(api, cm, bid)).sort((a, b) => a.num - b.num);
+        var ordered = true;
+        for (var k = 1; k < after.length; k++) {
+          if (Number(after[k].timer_time) < Number(after[k - 1].timer_time)) { ordered = false; break; }
+        }
+        window[${JSON.stringify(key)}] = JSON.stringify({ attempted: items.length, published: ok, rejected, ordered });
       }
       run().catch(e => { window[${JSON.stringify(key)}] = JSON.stringify({ error: e.message }); });
     })()`);
-    for (let i = 0; i < 60; i++) {
-      await client.sleep(300);
+    for (let i = 0; i < 180; i++) {
+      await client.sleep(500);
       const raw = await client.evaluate(`window[${JSON.stringify(key)}]`);
       if (raw && raw !== 'PENDING') {
         const res = JSON.parse(raw);
         if (res.error) return { ok: false, published: 0, error: res.error };
-        onLog({ level: 'info', msg: `✅ 列表页改期完成：成功 ${res.published}/${res.attempted} 章` });
-        return { ok: res.rejected.length === 0, attempted: res.attempted, published: res.published, rejected: res.rejected, status: 'completed' };
+        onLog({ level: res.ordered === false ? 'warn' : 'info', msg: `✅ 列表页改期完成：成功 ${res.published}/${res.attempted} 章（章序校验：${res.ordered === false ? '⚠️存在乱序需修复' : '严格递增'}）` });
+        return { ok: res.rejected.length === 0 && res.ordered !== false, attempted: res.attempted, published: res.published, rejected: res.rejected, ordered: res.ordered, status: 'completed' };
       }
     }
     return { ok: false, published: 0, error: '列表页改期超时' };
@@ -569,7 +586,8 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
     } catch {}
     onLog(e);
   };
-  const config = { editMode: true, bookId: pc.bookId, intervalSeconds: pc.intervalSeconds || 3, fanqieVolumes, useAI: pc.useAI !== false };
+  const pacedInterval = Number(intervalSeconds) > 0 ? Number(intervalSeconds) : Math.max(Number(pc.intervalSeconds) || 3, chs.length > 1 ? 8 : 3);
+  const config = { editMode: true, bookId: pc.bookId, intervalSeconds: pacedInterval, fanqieVolumes, useAI: pc.useAI !== false };
   const r = await publishBook({ profilePath: pc.profilePath, bookId: pc.bookId, bookName: pc.bookName || book.title, chapters: chs, config, onLog: wrappedOnLog });
   // 手工重发过的章要刷新指纹基线（即使中途因每日字数上限中断，也把已成功替换的章写入指纹基线）。
   if (r.ok || (r.published || 0) > 0) {

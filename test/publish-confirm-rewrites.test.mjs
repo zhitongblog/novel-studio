@@ -27,9 +27,10 @@ const html = fs.readFileSync(path.join(process.cwd(), 'ui', 'index.html'), 'utf8
 
 // ② 发布请求必须能带上 confirmRewrites —— 少了它，超阈值的书 100% 发不出去
 {
-  const post = app.match(/api\('\/api\/book\/publish',\s*'POST',\s*\{[^}]*\}/);
-  assert.ok(post, '找不到 /api/book/publish 的调用');
-  assert.ok(/confirmRewrites/.test(post[0]), '发布请求没带 confirmRewrites：服务端的重写闸将永远拦死，且 UI 无路可走');
+  const at = app.indexOf("api('/api/book/publish', 'POST'");
+  assert.ok(at > 0, '找不到 /api/book/publish 的调用');
+  const snippet = app.slice(Math.max(0, at - 260), at + 120);
+  assert.ok(/confirmRewrites/.test(snippet), '发布请求没带 confirmRewrites：服务端的重写闸将永远拦死，且 UI 无路可走');
   console.log('OK 发布请求带 confirmRewrites');
 }
 

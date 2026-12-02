@@ -34,6 +34,7 @@ import { listSessions, sendToBook, sendRawToBook, stopBook, streamBook, attachAu
 import { chapterProgressLine, isFirstSight } from './progress.mjs';
 import { FANQIE_CATEGORIES, isValidCategory } from './categories.mjs';
 import { finaleArtifacts, finaleSummary } from './finaledone.mjs';
+import { auditBookLogic, preFinishAudit } from './logicaudit.mjs';
 import { checkupBook } from './checkup.mjs';
 import { cleanBookAiTraces } from './deslop.mjs';
 import { updateCadence } from './cadence.mjs';
@@ -1365,11 +1366,33 @@ async function api(p, req, res, u) {
     if (p === '/api/book/finale-check') {
       // 这本书【真的写完了吗】——只看落盘产物，不问模型，也不看 status。
       // 用处：已经被错标成「已完本」的书（如大乾女帝：标着完本、没有尾声、结尾是悬念），
-      // 在这里能一眼看出差什么；也给 UI 在标完本前做预检。
+      // 在这里能一眼看出差什么；也给 UI 在标完本前做预检（附带完结前防呆核查：未同步精修章与逻辑冲突）。
       try {
         const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书：' + body.book });
         const art = finaleArtifacts(book);
-        return json(res, 200, { ok: true, status: book.status || '连载中', finished: art.ok, items: art.items, missing: art.missing, summary: finaleSummary(book) });
+        const pf = preFinishAudit(book);
+        return json(res, 200, {
+          ok: true, status: book.status || '连载中', finished: art.ok, items: art.items, missing: art.missing, summary: finaleSummary(book),
+          readyToFinish: pf.readyToFinish, autoFinishForbidden: true, blockers: pf.blockers,
+          unsyncedCount: pf.unsyncedCount, unsyncedChapters: pf.unsyncedChapters,
+        });
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    if (p === '/api/book/logic-audit') {
+      // 全书故事逻辑静态体检（缺号/短章/重复段/疑似角色死而复生/AI 符号残留/完本产物）
+      try {
+        const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书：' + body.book });
+        const chars = Array.isArray(body.chars) ? body.chars : null;
+        const minHanzi = Number(body.minHanzi) || 1200;
+        return json(res, 200, { ok: true, ...auditBookLogic(book, { chars, minHanzi }) });
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    if (p === '/api/book/pre-finish-audit') {
+      // 完结前强制防呆核查：严禁自动点完结，必须核实全书逻辑无冲突、完本产物齐备且本地精修章全部同步至平台
+      try {
+        const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书：' + body.book });
+        const chars = Array.isArray(body.chars) ? body.chars : null;
+        return json(res, 200, { ok: true, ...preFinishAudit(book, { chars }) });
       } catch (e) { return json(res, 500, { error: e.message }); }
     }
     if (p === '/api/book/set-category') {
