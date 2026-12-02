@@ -15,6 +15,7 @@ import { hasStructure, splitLedger } from './ledgersnap.mjs';
 import { buildAlterPromptSection } from './alter.mjs';
 import { assembleQualityV2Context } from './quality_v2.mjs';
 import { retrieveTemporalContext } from './temporal_rag.mjs';
+import { buildPoetryPromptSection } from './poetry.mjs';
 
 function readOr(p, fallback = '') { try { return fs.readFileSync(p, 'utf8'); } catch { return fallback; } }
 function clip(s, max) { s = String(s || ''); return s.length > max ? s.slice(0, max) + `\n…（已截断，完整内容见文件，必要时自行读取）` : s; }
@@ -230,6 +231,14 @@ export function buildBatchPack(book, { count = 3, mode = 'continue' } = {}) {
   const alterSection = buildAlterPromptSection(book.dir);
   if (alterSection) sections.push(alterSection);
 
+  // 本机古诗词资源库：按时代防穿越门禁与本批剧情意境注入克制引诗参考（宁缺毋滥，绝不硬塞）
+  const poetryPack = buildPoetryPromptSection(book, {
+    bible,
+    outlineText: outline.text,
+    lastTail: last.tail,
+  });
+  if (poetryPack.promptBlock) sections.push(poetryPack.promptBlock);
+
   if (review) sections.push(`## 最近一份自检里的未决项（顺手带着，别漏）\n${review}`);
 
   if (last.tail) {
@@ -287,7 +296,7 @@ export function buildBatchPack(book, { count = 3, mode = 'continue' } = {}) {
   const sizes = {
     bible: bible.length, outline: outline.text.length, foreshadow: foreshadow.length,
     ledger: ledger.length, ledgerStale: ledgerPack.stale, lastTail: last.tail.length, names: names.recent.join('').length,
-    review: review.length, voice: voice.length, promptChars: prompt.length,
+    review: review.length, voice: voice.length, poetry: poetryPack.promptBlock.length, promptChars: prompt.length,
     estTokens: Math.round(prompt.length / 1.7),   // 中英混排粗估
   };
   const meta = { nextNum, lastNum, count, volNum, volDir, cpv, total, lastChapter: last.num, totalChapters: names.total };

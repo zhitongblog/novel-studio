@@ -16,6 +16,7 @@ import { loadPlan, savePlan, loadBible, saveBible, planEpisodes, generateStorybo
 import { renderShot, synthesizeTts, synthesizeTtsBatch, composeEpisode, aspectDimensions, prepareShotRenderInputs, computeClipTrimDuration, probeMedia, resolveKeyframePath, listVoiceSamples } from './videorender.mjs';
 import { auditShotPromptRealism, inspectImageRealism } from './videoqa.mjs';
 import { buildEpisodeSubtitles, exportJianyingDraft } from './videopost.mjs';
+import { poetryStats, searchPoems, searchMingju, randomPoetry, recommendForScene } from './poetry.mjs';
 
 const TOOLS = [
   { name: 'novel_list_books', description: '列出所有已登记的书及章节统计', inputSchema: { type: 'object', properties: {} } },
@@ -83,6 +84,31 @@ const TOOLS = [
   { name: 'novel_video_qa', description: '对指定集或单镜执行现实常识与时代穿帮质检（Prompt 防呆 + 可选多模态视觉审片）', inputSchema: {
     type: 'object', required: ['book', 'episodeIndex'],
     properties: { book: { type: 'string' }, episodeIndex: { type: 'number' }, shotIndex: { type: 'number' }, useVision: { type: 'boolean' } } } },
+  { name: 'poetry_stats', description: '查看本机中国古诗词资源库统计（总诗词数、名句数、诗人、朝代与场景分布）', inputSchema: { type: 'object', properties: {} } },
+  { name: 'poetry_search', description: '在本机古诗词库中检索名句或完整诗词（支持关键词、作者、朝代、朝代上限防穿越、场景、飞花令单字）', inputSchema: {
+    type: 'object',
+    properties: {
+      scope: { type: 'string', enum: ['mingju', 'poems'], description: '默认 mingju（名句）或 poems（完整古诗文）' },
+      q: { type: 'string' }, author: { type: 'string' }, dynasty: { type: 'string' },
+      maxDynasty: { type: 'string', description: '历史小说防穿越上限，如 秦/两汉/魏晋/唐/宋/明' },
+      scene: { type: 'string' }, tag: { type: 'string' }, char: { type: 'string', description: '飞花令单字' },
+      limit: { type: 'number' },
+    } } },
+  { name: 'poetry_random', description: '随机抽取一句名句或一首古诗（支持按朝代、上限朝代、作者、场景或飞花令单字过滤）', inputSchema: {
+    type: 'object',
+    properties: {
+      scope: { type: 'string', enum: ['mingju', 'poems'] },
+      dynasty: { type: 'string' }, maxDynasty: { type: 'string' }, author: { type: 'string' },
+      scene: { type: 'string' }, char: { type: 'string' },
+    } } },
+  { name: 'poetry_recommend', description: '按当前小说剧情/场景智能推荐贴境古诗词名句（若传 book 自动按书籍历史时代启用防穿越过滤）', inputSchema: {
+    type: 'object', required: ['text'],
+    properties: {
+      text: { type: 'string', description: '当前剧情大纲、场景描述或人物情绪' },
+      book: { type: 'string', description: '可选：书名或 slug，用于自动锁死朝代上限' },
+      maxDynasty: { type: 'string' },
+      limit: { type: 'number' },
+    } } },
 ];
 
 function slugOf(idOrSlug) { const b = getBook(idOrSlug); return b ? b.slug : idOrSlug; }
@@ -306,6 +332,23 @@ async function dispatch(name, args) {
     }
     savePlan(book, cur);
     return { ok: true, episodeIndex: ep.index, results };
+  }
+  if (name === 'poetry_stats') return poetryStats();
+  if (name === 'poetry_search') {
+    return args.scope === 'poems'
+      ? searchPoems({ q: args.q, author: args.author, dynasty: args.dynasty, maxDynasty: args.maxDynasty, tag: args.tag, scene: args.scene, pageSize: args.limit || 10 })
+      : searchMingju({ q: args.q, author: args.author, dynasty: args.dynasty, maxDynasty: args.maxDynasty, scene: args.scene, char: args.char, limit: args.limit || 10 });
+  }
+  if (name === 'poetry_random') {
+    return randomPoetry({ scope: args.scope || 'mingju', dynasty: args.dynasty, maxDynasty: args.maxDynasty, author: args.author, scene: args.scene, char: args.char });
+  }
+  if (name === 'poetry_recommend') {
+    const book = args.book ? getBook(args.book) : null;
+    let bible = '';
+    if (book) {
+      try { bible = fs.readFileSync(path.join(book.dir, 'novel_bible.md'), 'utf8').slice(0, 2000); } catch {}
+    }
+    return recommendForScene({ text: args.text || '', book, bible, maxDynasty: args.maxDynasty || '', limit: args.limit || 5 });
   }
   throw new Error('未知 tool：' + name);
 }

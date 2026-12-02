@@ -35,6 +35,7 @@ import { chapterProgressLine, isFirstSight } from './progress.mjs';
 import { FANQIE_CATEGORIES, isValidCategory } from './categories.mjs';
 import { finaleArtifacts, finaleSummary } from './finaledone.mjs';
 import { auditBookLogic, preFinishAudit } from './logicaudit.mjs';
+import { poetryStats, listDynasties, searchAuthors, searchPoems, searchMingju, randomPoetry, recommendForScene } from './poetry.mjs';
 import { checkupBook } from './checkup.mjs';
 import { cleanBookAiTraces } from './deslop.mjs';
 import { updateCadence } from './cadence.mjs';
@@ -497,6 +498,54 @@ async function api(p, req, res, u) {
       return fs.createReadStream(f).pipe(res);
     }
     if (p === '/api/bootstrap') return json(res, 200, bootstrap(cfg));
+    // 本机中国古诗词离线 API（对齐 palemoky/chinese-poetry-api + jinrishici 场景名句）
+    if (p === '/api/poetry/stats') return json(res, 200, poetryStats());
+    if (p === '/api/poetry/dynasties') return json(res, 200, { dynasties: listDynasties() });
+    if (p === '/api/poetry/authors') {
+      return json(res, 200, searchAuthors({
+        q: u.searchParams.get('q') || '',
+        dynasty: u.searchParams.get('dynasty') || '',
+        page: u.searchParams.get('page') || 1,
+        pageSize: u.searchParams.get('pageSize') || 20,
+      }));
+    }
+    if (p === '/api/poetry/search') {
+      const scope = (u.searchParams.get('scope') || 'mingju').toLowerCase();
+      if (scope === 'poems') {
+        return json(res, 200, searchPoems({
+          q: u.searchParams.get('q') || '',
+          author: u.searchParams.get('author') || '',
+          dynasty: u.searchParams.get('dynasty') || '',
+          maxDynasty: u.searchParams.get('maxDynasty') || '',
+          tag: u.searchParams.get('tag') || '',
+          scene: u.searchParams.get('scene') || '',
+          field: u.searchParams.get('field') || 'all',
+          page: u.searchParams.get('page') || 1,
+          pageSize: u.searchParams.get('pageSize') || 10,
+        }));
+      }
+      return json(res, 200, searchMingju({
+        q: u.searchParams.get('q') || '',
+        author: u.searchParams.get('author') || '',
+        dynasty: u.searchParams.get('dynasty') || '',
+        maxDynasty: u.searchParams.get('maxDynasty') || '',
+        scene: u.searchParams.get('scene') || '',
+        char: u.searchParams.get('char') || '',
+        limit: u.searchParams.get('limit') || 10,
+      }));
+    }
+    if (p === '/api/poetry/random') {
+      const item = randomPoetry({
+        scope: (u.searchParams.get('scope') || 'mingju').toLowerCase(),
+        dynasty: u.searchParams.get('dynasty') || '',
+        maxDynasty: u.searchParams.get('maxDynasty') || '',
+        author: u.searchParams.get('author') || '',
+        tag: u.searchParams.get('tag') || '',
+        scene: u.searchParams.get('scene') || '',
+        char: u.searchParams.get('char') || '',
+      });
+      return json(res, 200, { ok: !!item, item });
+    }
     if (p === '/api/book/files') {     // 阅读工作台：文件树 + 进度
       try {
         const book = getBook(u.searchParams.get('book') || ''); if (!book) return json(res, 400, { error: '找不到书' });
@@ -1393,6 +1442,23 @@ async function api(p, req, res, u) {
         const book = getBook(body.book); if (!book) return json(res, 400, { error: '找不到书：' + body.book });
         const chars = Array.isArray(body.chars) ? body.chars : null;
         return json(res, 200, { ok: true, ...preFinishAudit(book, { chars }) });
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    if (p === '/api/poetry/recommend') {
+      // 按写作场景/剧情片段智能推荐古诗词名句（支持按指定书自动启用朝代防穿越过滤）
+      try {
+        const book = body.book ? getBook(body.book) : null;
+        let bible = String(body.bible || '');
+        if (book && !bible) {
+          try { bible = fs.readFileSync(path.join(book.dir, 'novel_bible.md'), 'utf8').slice(0, 2000); } catch {}
+        }
+        return json(res, 200, recommendForScene({
+          text: String(body.text || ''),
+          book,
+          bible,
+          maxDynasty: String(body.maxDynasty || ''),
+          limit: Number(body.limit) || 5,
+        }));
       } catch (e) { return json(res, 500, { error: e.message }); }
     }
     if (p === '/api/book/set-category') {
