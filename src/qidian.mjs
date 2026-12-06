@@ -778,7 +778,27 @@ export async function publishChapterToQidian({
     if (sub !== 'ok') throw new Error(`【确认发布】提交按钮异常：${sub}`);
   }
 
-  await humanPause(2200, 3200);
+  await humanPause(900, 1400);
+  // 若章节不足 2000 字，起点会弹出二次确认框「章节少于2000字，确定要发布吗？」，自动点其【发布】按钮放行
+  const under2kClicked = await client.evaluate(`(function(){
+    var body = (document.body.innerText || '');
+    if (!/章节少于\\d+字/.test(body)) return false;
+    var backBtn = Array.from(document.querySelectorAll('button, a.ui-button')).find(function(b){
+      return b.getBoundingClientRect().width > 0 && (b.textContent || '').trim() === '返回修改';
+    });
+    if (!backBtn || !backBtn.parentElement) return false;
+    var okBtn = Array.from(backBtn.parentElement.querySelectorAll('button, a.ui-button')).find(function(b){
+      return b.getBoundingClientRect().width > 0 && (b.textContent || '').trim() === '发布';
+    });
+    if (okBtn) { okBtn.click(); return true; }
+    return false;
+  })()`);
+  if (under2kClicked) {
+    log('已自动确认起点「章节少于2000字」提示框…', 'info');
+    await humanPause(1500, 2200);
+  }
+
+  await humanPause(1500, 2400);
   await ensureSafePage(client);
 
   // 6) 读提示 + 调起点官方接口核验真实落库状态
