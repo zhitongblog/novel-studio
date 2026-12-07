@@ -1659,9 +1659,11 @@ $('#pbPreview').addEventListener('click', async () => {
     PB_PREVIEW = { slug: CUR.slug, data: r };
     let txt = '';
     if (r.blocked) {
-      txt = `⛔ 无法确认${pname}当前章号，已阻止发布：\n${r.reason}\n\n请确认该 Unzoo 账号的浏览器能正常打开${pname}章节管理页（检查代理/网络/登录），再重新预览。`;
+      txt = r.orderBlocked
+        ? `⛔ 章节顺序校验未通过，已阻止发布：\n${r.reason}\n\n请先补齐缺失章节、清理重号或修正分卷顺序后，再重新预览并按顺序发布。`
+        : `⛔ 无法确认${pname}当前章号，已阻止发布：\n${r.reason}\n\n请确认该 Unzoo 账号的浏览器能正常打开${pname}章节管理页（检查代理/网络/登录），再重新预览。`;
       showModalResultText('pb', txt);
-      $('#pbGo').disabled = true; $('#pbGo').textContent = '📤 发布全部新章 ▶';
+      $('#pbGo').disabled = true; $('#pbGo').textContent = r.orderBlocked ? '⛔ 顺序校验未通过' : '📤 发布全部新章 ▶';
       return;
     }
     if (r.platform === 'qidian') {

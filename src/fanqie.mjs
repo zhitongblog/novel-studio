@@ -824,9 +824,26 @@ class FanqiePublisher {
       return;
     }
 
-    // 新建发布模式
+    // 新建发布模式：硬性顺序校验（严禁乱序、重号、跳章、或用新建模式回填 <= onlineMax 的旧章）
+    const pendingChapters = this.chapters.slice(this.currentIndex);
+    if (pendingChapters.length > 0) {
+      const seqCheck = validateSequentialChapters(pendingChapters, {
+        onlineMax: (this.currentIndex === 0 && config.onlineMax != null) ? config.onlineMax : null,
+        allowStartGap: !!config.allowStartGap,
+        requireContiguous: config.requireContiguous !== false,
+        requireVolumeText: !!(config.matchVolumes && Array.isArray(config.fanqieVolumes) && config.fanqieVolumes.length > 1),
+      });
+      if (!seqCheck.ok) {
+        this.pause('order_violation', seqCheck.reason);
+        return;
+      }
+    }
+
     if (config.scheduledStartDate) {
-      this.currentScheduleDay = new Date(config.scheduledStartDate);
+      const dm = String(config.scheduledStartDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      this.currentScheduleDay = dm
+        ? new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]))
+        : new Date(config.scheduledStartDate);
       this.currentScheduleDay.setHours(0, 0, 0, 0);
       this.forcedScheduleMode = true;
       this.log(`预约发布模式，从 ${this.formatDate(this.currentScheduleDay)} 开始${config.initialDailyCount ? `（当日已排 ${config.initialDailyCount} 章）` : ''}`);
@@ -1695,8 +1712,20 @@ class FanqiePublisher {
   }
 
   async publishLoop() {
+    let lastPublishedNum = (this.currentIndex === 0 && this.config && this.config.onlineMax != null && Number.isFinite(Number(this.config.onlineMax)) && !this.config.allowStartGap)
+      ? Number(this.config.onlineMax)
+      : null;
+
     while (this.currentIndex < this.chapters.length && !this.shouldStop) {
       const chapter = this.chapters[this.currentIndex];
+      const curNum = extractChapterNum(chapter);
+      if (lastPublishedNum != null && curNum !== lastPublishedNum + 1) {
+        this.pause(
+          'order_violation',
+          `顺序发布硬性拦截：上一章为第 ${lastPublishedNum} 章，下一章必须是第 ${lastPublishedNum + 1} 章，实际为第 ${curNum || '?'} 章（${chapter.title || ''}）`
+        );
+        return;
+      }
       this.log(`[${this.currentIndex + 1}/${this.chapters.length}] 处理: ${chapter.title}`);
       this.emitProgress();
 
@@ -1707,9 +1736,10 @@ class FanqiePublisher {
 
         if (result.success) {
           this._softFails = 0;
+          lastPublishedNum = curNum;
           this.chaptersPublishedToday++;
           this.currentIndex++;
-          this.log(`✅ 第 ${this.currentIndex} 章发布成功 (今日已发: ${this.chaptersPublishedToday})`);
+          this.log(`✅ 第 ${curNum || this.currentIndex} 章发布成功 (本批 ${this.currentIndex}/${this.chapters.length}，今日已发: ${this.chaptersPublishedToday})`);
 
           if (result.switchedToNextDay) {
             this.forcedScheduleMode = true;
@@ -1763,9 +1793,18 @@ class FanqiePublisher {
 
   async publishChapter(chapter) {
     // Step 0: 多卷模式（或未开 matchVolumes 但番茄已有多个分卷时默认发往最新卷）——发布前确保切到目标卷
+    const hasMultiVols = Array.isArray(this.config?.fanqieVolumes) && this.config.fanqieVolumes.length > 1;
+    if (this.config?.matchVolumes && hasMultiVols && !String(chapter.volumeText || '').trim()) {
+      return {
+        success: false,
+        needsIntervention: true,
+        reason: 'volume_missing',
+        message: `多卷模式下「${chapter.title || '未知章节'}」缺少目标分卷映射，已暂停以免误发到错卷。`,
+      };
+    }
     const targetVol = (this.config?.matchVolumes && chapter.volumeText)
       ? chapter.volumeText
-      : ((Array.isArray(this.config?.fanqieVolumes) && this.config.fanqieVolumes.length > 1) ? this.config.fanqieVolumes[0] : '');
+      : (hasMultiVols ? this.config.fanqieVolumes[0] : '');
     if (targetVol) {
       const sw = await this.switchToVolume(targetVol);
       if (!sw.ok) {
@@ -1825,15 +1864,13 @@ class FanqiePublisher {
       const isNonFatalPreDialogErr = (err) => err && err.hasError && /超出每日上限|已满|请稍后再试|操作频繁|请求过于频繁|频率限制/.test(err.message || '');
       const earlyBlockingError = await this.checkBlockingErrors();
       if (earlyBlockingError.hasError && !isNonFatalPreDialogErr(earlyBlockingError)) {
-        if (/当前章节不可修改/.test(earlyBlockingError.message || '')) {
-          this.log('✅ 检测到章节已锁定入库（夜间审核中），视为发布成功');
-          return { success: true };
-        }
+        // ⚠️ 尚未点击「确认发布」前出现的「当前章节不可修改」绝不能视作发布成功！
+        // 否则会跳过本章直接发下一章导致永久缺章乱序。必须暂停人工核对。
         this.log(`⚠️ 弹窗处理阶段检测到阻断性错误: ${earlyBlockingError.message}`);
         return {
           success: false,
           needsIntervention: true,
-          reason: earlyBlockingError.reason,
+          reason: /当前章节不可修改/.test(earlyBlockingError.message || '') ? 'chapter_locked' : earlyBlockingError.reason,
           message: earlyBlockingError.message,
         };
       }
@@ -1866,15 +1903,12 @@ class FanqiePublisher {
     const blockingError = await this.checkBlockingErrors();
     const isNonFatalPreDialogErr2 = (err) => err && err.hasError && /超出每日上限|已满|请稍后再试|操作频繁|请求过于频繁|频率限制/.test(err.message || '');
     if (blockingError.hasError && !isNonFatalPreDialogErr2(blockingError)) {
-      if (/当前章节不可修改/.test(blockingError.message || '')) {
-        this.log('✅ 检测到章节已锁定入库（夜间审核中），视为发布成功');
-        return { success: true };
-      }
+      // ⚠️ 尚未点击「确认发布」前绝不把「当前章节不可修改」当成功，防止跳过本章发下一章导致乱序
       this.log(`⚠️ 检测到阻断性错误: ${blockingError.message}`);
       return {
         success: false,
         needsIntervention: true,
-        reason: blockingError.reason,
+        reason: /当前章节不可修改/.test(blockingError.message || '') ? 'chapter_locked' : blockingError.reason,
         message: blockingError.message,
       };
     }
@@ -1907,7 +1941,12 @@ class FanqiePublisher {
     this.log('等待发布完成...');
     const complete = await this.waitForPublishComplete();
     if (!complete) {
-      return { success: false, message: '发布超时' };
+      return {
+        success: false,
+        needsIntervention: true,
+        reason: 'publish_uncertain',
+        message: `「${chapter.title || ''}」点击确认发布后未确认离开编辑页（发布状态未知），已暂停。请先核对番茄章节列表后再续发，切勿盲目重试导致重章或乱序。`,
+      };
     }
 
     await this.client.sleep(800);
@@ -2069,12 +2108,16 @@ class FanqiePublisher {
     await this.client.sleep(500);
     await this.dismissDraftPrompt();
 
-    // 填充章节号（带重试）
+    // 填充章节号（带重试，失败必须硬报错——绝不顶着错误/默认章号发出去）
     if (chapterNumber) {
+      let numFilled = false;
       for (let retry = 0; retry < 3; retry++) {
         const result = await this.client.fillInput('.left-input input.serial-input', chapterNumber);
-        if (result) break;
+        if (result) { numFilled = true; break; }
         await this.client.sleep(300);
+      }
+      if (!numFilled) {
+        throw new Error(`章节号(${chapterNumber})填充失败，已中止以防发出错号章节`);
       }
       await this.client.sleep(200);
     }
@@ -2096,6 +2139,9 @@ class FanqiePublisher {
         }
       }
       if (!titleFilled) await this.client.sleep(300);
+    }
+    if (!titleFilled) {
+      throw new Error(`章节标题「${pureTitle || chapter.title}」填充失败`);
     }
     await this.client.sleep(200);
 
@@ -2120,6 +2166,9 @@ class FanqiePublisher {
         }
       }
       if (!contentFilled) await this.client.sleep(500);
+    }
+    if (!contentFilled) {
+      throw new Error(`章节正文「${chapter.title}」填充失败`);
     }
     await this.client.sleep(200);
 
@@ -3122,6 +3171,143 @@ function maxChapterNumInText(text) {
   return max;
 }
 
+// 提取章节对象的整数章号（优先 chapterNumber / num，其次从标题「第N章」解析；无法解析返回 NaN）
+function extractChapterNum(ch) {
+  if (!ch || typeof ch !== 'object') return NaN;
+  const raw = ch.chapterNumber ?? ch.num;
+  if (raw != null && raw !== '') {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  const m = String(ch.title || '').match(/第\s*(\d+)\s*章(?![0-9])/);
+  if (m) return parseInt(m[1], 10);
+  return NaN;
+}
+
+// 🛡️ 严格顺序发布校验器（番茄/起点新建发布唯一真源）：
+// 规则：
+//   1) 所有章节必须有合法正整数章号；
+//   2) 输入顺序必须严格升序、禁止重号、禁止跳章断号（num[i] === num[i-1] + 1）；
+//   3) 若给定 onlineMax：严禁新发 <= onlineMax 的旧章（防追加到书尾导致乱序），
+//      且首章必须严格等于 onlineMax + 1（除非显式 allowStartGap: true）；
+//   4) 多卷模式下可选校验每章都有目标卷名（requireVolumeText）且卷号单调不倒退（checkVolumeOrder）。
+// 返回 { ok: true, from, to, count } 或 { ok: false, code, reason, details }。
+export function validateSequentialChapters(chapters, {
+  onlineMax = null,
+  allowStartGap = false,
+  requireContiguous = true,
+  requireVolumeText = false,
+  checkVolumeOrder = false,
+  volNumFn = null,
+} = {}) {
+  if (!Array.isArray(chapters) || chapters.length === 0) {
+    return { ok: false, code: 'empty', reason: '待发布章节列表为空', details: {} };
+  }
+
+  const hasOnline = onlineMax != null && onlineMax !== '' && Number.isFinite(Number(onlineMax)) && Number(onlineMax) >= 0;
+  const baseMax = hasOnline ? Number(onlineMax) : null;
+
+  const seen = new Set();
+  const nums = [];
+  let prevNum = null;
+  let prevVolNum = null;
+
+  for (let i = 0; i < chapters.length; i++) {
+    const ch = chapters[i];
+    const num = extractChapterNum(ch);
+    if (!Number.isInteger(num) || num <= 0) {
+      return {
+        ok: false,
+        code: 'invalid_num',
+        reason: `第 ${i + 1} 个待发布章节缺少合法正整数章号（标题：${ch?.title || '空'}），已禁止发布`,
+        details: { index: i, title: ch?.title || '' },
+      };
+    }
+
+    if (seen.has(num)) {
+      return {
+        ok: false,
+        code: 'duplicate',
+        reason: `待发布列表存在重复章号：第 ${num} 章重复出现，已中止以防重复发布/乱序`,
+        details: { index: i, num, title: ch?.title || '' },
+      };
+    }
+
+    if (hasOnline && num <= baseMax) {
+      return {
+        ok: false,
+        code: 'backfill',
+        reason: `禁止用新建模式发布第 ${num} 章（线上已到第 ${baseMax} 章）：番茄/平台新建章节只会追加到书尾，补发旧章会直接导致章节乱序！`,
+        details: { index: i, num, onlineMax: baseMax },
+      };
+    }
+
+    if (prevNum != null) {
+      if (num < prevNum) {
+        return {
+          ok: false,
+          code: 'out_of_order',
+          reason: `待发布列表章号未按升序排列：第 ${prevNum} 章之后出现了第 ${num} 章，已中止发布`,
+          details: { index: i, prev: prevNum, cur: num },
+        };
+      }
+      if (requireContiguous && num !== prevNum + 1) {
+        const missFrom = prevNum + 1;
+        const missTo = num - 1;
+        const missLabel = missFrom === missTo ? `第 ${missFrom} 章` : `第 ${missFrom}–${missTo} 章`;
+        return {
+          ok: false,
+          code: 'gap',
+          reason: `本地待发布章节存在断号：第 ${prevNum} 章之后直接跳到第 ${num} 章（缺少 ${missLabel}），已中止发布，请补齐后再按顺序发`,
+          details: { index: i, prev: prevNum, cur: num, missingFrom: missFrom, missingTo: missTo },
+        };
+      }
+    } else if (hasOnline && !allowStartGap && num !== baseMax + 1) {
+      const missFrom = baseMax + 1;
+      const missTo = num - 1;
+      const missLabel = missFrom === missTo ? `第 ${missFrom} 章` : `第 ${missFrom}–${missTo} 章`;
+      return {
+        ok: false,
+        code: 'start_gap',
+        reason: `线上已到第 ${baseMax} 章，但本次待发首章是第 ${num} 章（缺少 ${missLabel}），严禁跳章发布，请先补齐缺失章节！`,
+        details: { onlineMax: baseMax, first: num, missingFrom: missFrom, missingTo: missTo },
+      };
+    }
+
+    if (requireVolumeText && !String(ch?.volumeText || '').trim()) {
+      return {
+        ok: false,
+        code: 'volume_missing',
+        reason: `多卷模式下第 ${num} 章缺少目标卷名映射，已中止发布以防发到错卷`,
+        details: { index: i, num, title: ch?.title || '' },
+      };
+    }
+
+    if (checkVolumeOrder) {
+      const vNum = typeof volNumFn === 'function'
+        ? volNumFn(ch)
+        : (Number.isInteger(ch?.volNum) ? ch.volNum : null);
+      if (vNum != null && Number.isFinite(vNum)) {
+        if (prevVolNum != null && vNum < prevVolNum) {
+          return {
+            ok: false,
+            code: 'volume_regression',
+            reason: `分卷顺序倒退：第 ${num} 章属于第 ${vNum} 卷，但前一章（第 ${prevNum} 章）已在第 ${prevVolNum} 卷，已中止以防发错分卷`,
+            details: { index: i, num, prevNum, prevVolNum, volNum: vNum },
+          };
+        }
+        prevVolNum = vNum;
+      }
+    }
+
+    seen.add(num);
+    nums.push(num);
+    prevNum = num;
+  }
+
+  return { ok: true, from: nums[0], to: nums[nums.length - 1], count: nums.length };
+}
+
 // ===== 导出主函数 =====
 
 // publishBook：发布/编辑一本书的多个章节。
@@ -3181,6 +3367,7 @@ export async function publishBook({ profilePath, bookId, bookName, chapters, con
     startIndex: config.startIndex || 0,
     intervalSeconds: config.intervalSeconds != null ? config.intervalSeconds : 3,
     scheduledStartDate: config.scheduledStartDate || null,
+    initialDailyCount: Number(config.initialDailyCount) || 0,
     scheduledTime: config.scheduledTime || '08:00',
     editMode: isEditMode || !!config.editMode,
     editStartChapter: config.editStartChapter || (isEditMode ? 1 : 0),
@@ -3188,10 +3375,36 @@ export async function publishBook({ profilePath, bookId, bookName, chapters, con
     volumeIndex: config.volumeIndex,
     volumeText: config.volumeText || '',
     matchVolumes: !!config.matchVolumes,
+    onlineMax: config.onlineMax != null ? config.onlineMax : null,
+    allowStartGap: !!config.allowStartGap,
+    requireContiguous: config.requireContiguous !== false,
     // 番茄卷列表（按番茄展示顺序）。编辑模式靠它把「章所属卷名」换算成卷页序号去切卷；
     // 空数组=当单卷处理（维持旧行为）。由 publish.mjs 从 buildVolumeMap/getFanqieVolumes 传入。
     fanqieVolumes: Array.isArray(config.fanqieVolumes) ? config.fanqieVolumes : [],
   };
+
+  // 🛡️ 新建发布硬性顺序前置闸（未碰浏览器前就先拦死：乱序 / 重号 / 跳章 / 回填旧章 / 多卷缺映射）
+  if (!innerConfig.editMode) {
+    const seq = validateSequentialChapters(mapped, {
+      onlineMax: innerConfig.onlineMax,
+      allowStartGap: innerConfig.allowStartGap,
+      requireContiguous: innerConfig.requireContiguous,
+      requireVolumeText: !!(innerConfig.matchVolumes && innerConfig.fanqieVolumes.length > 1),
+    });
+    if (!seq.ok) {
+      log(`⛔ 顺序发布硬性拦截：${seq.reason}`, 'error');
+      return {
+        ok: false,
+        blocked: true,
+        orderBlocked: true,
+        published: 0,
+        lastChapter: null,
+        status: 'blocked',
+        error: seq.reason,
+        orderError: seq,
+      };
+    }
+  }
 
   log(`📚 ${innerConfig.editMode ? '编辑替换' : '新建发布'}《${bookName || bookId}》，共 ${mapped.length} 章`, 'info');
 
@@ -3286,10 +3499,14 @@ export async function publishBook({ profilePath, bookId, bookName, chapters, con
       // 必须在打开编辑页【之前】读（publishChapter 假设页面已经停在编辑页，读完再跳过去）。
       // 读不到就照原逻辑走，但要说出来——沉默会被当成"已经对齐过了"。
       try {
-        log('发布前核对番茄上已排的定时…');
+        log('发布前核对番茄上已排的定时（全卷检查）…');
         await client.navigate(`https://fanqienovel.com/main/writer/chapter-manage/${bookId}&1`);
-        await client.sleep(6000);
-        const rows = await readPendingSchedule(client);
+        await client.sleep(4500);
+        // 优先走番茄官方全卷接口，避免多卷书只查第 1 卷漏掉最新卷里的待发布章节
+        let rows = await readPendingScheduleAllVolumes(client, bookId);
+        if (!Array.isArray(rows)) {
+          rows = await readPendingSchedule(client);
+        }
         const a = alignScheduleStart(rows, innerConfig.scheduledStartDate);
         if (a.changed && a.date) {
           innerConfig.scheduledStartDate = a.date;
@@ -5256,6 +5473,63 @@ export async function pushNameExperiment({ bookId, bookTitle, items = [], profil
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }
+}
+
+// 优先用番茄官方全卷只读 API 读取全部待发布定时章（覆盖多卷书最新卷），失败返回 null 供 DOM 兜底。
+async function readPendingScheduleAllVolumes(client, bookId) {
+  if (!bookId) return null;
+  const key = '__ns_pend_all_' + Date.now();
+  try {
+    await client.evaluate(`(function(){
+      window[${JSON.stringify(key)}] = 'PENDING';
+      var api = 'https://fanqienovel.com/api/author';
+      var cm = 'aid=2503&app_name=muye_novel';
+      var bid = ${JSON.stringify(String(bookId))};
+      fetch(api + '/volume/volume_list/v1?' + cm + '&book_id=' + bid, { credentials: 'include' })
+        .then(function(r){ return r.json(); })
+        .then(function(vj){
+          var vols = (vj && vj.data && (vj.data.volume_list || vj.data.list || vj.data.volumes)) || [];
+          var tasks = vols.length
+            ? vols.map(function(v){
+                return fetch(api + '/chapter/chapter_list/v1?' + cm + '&book_id=' + bid + '&volume_id=' + v.volume_id + '&page_index=0&page_count=100&status=0', { credentials: 'include' })
+                  .then(function(r){ return r.json(); })
+                  .then(function(cj){ return (cj && cj.data && cj.data.item_list) || []; })
+                  .catch(function(){ return []; });
+              })
+            : [fetch(api + '/chapter/chapter_list/v1?' + cm + '&book_id=' + bid + '&page_index=0&page_count=100&status=0', { credentials: 'include' })
+                .then(function(r){ return r.json(); })
+                .then(function(cj){ return (cj && cj.data && cj.data.item_list) || []; })
+                .catch(function(){ return []; })];
+          return Promise.all(tasks);
+        })
+        .then(function(lists){
+          var out = [];
+          lists.forEach(function(arr){
+            arr.forEach(function(c){
+              if (c && c.display_status === 10 && c.timer_time) {
+                var m = String(c.title || '').match(/第\\s*(\\d+)\\s*章/);
+                var num = m ? parseInt(m[1], 10) : 0;
+                var d = new Date(Number(c.timer_time) * 1000 + 8 * 3600 * 1000);
+                var tm = d.toISOString().slice(0, 16).replace('T', ' ');
+                if (num > 0) out.push({ num: num, status: '待发布', time: tm });
+              }
+            });
+          });
+          window[${JSON.stringify(key)}] = JSON.stringify({ ok: true, rows: out });
+        })
+        .catch(function(){ window[${JSON.stringify(key)}] = JSON.stringify({ ok: false }); });
+      return 1;
+    })()`);
+    for (let i = 0; i < 30; i++) {
+      await client.sleep(300);
+      const raw = await client.evaluate(`window[${JSON.stringify(key)}]`);
+      if (raw && raw !== 'PENDING') {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return parsed && parsed.ok ? (parsed.rows || []) : null;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 // 读番茄章节管理表里【全部】章节的 状态+上线时间（翻页读全）。只读。

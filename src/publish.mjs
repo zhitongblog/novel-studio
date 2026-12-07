@@ -3,7 +3,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { publishBook, getFanqieMaxChapter, getFanqieVolumes, createFanqieVolumes, renameFanqieVolume, numToCn, publishShortStoryOnFanqie, UnzooClient } from './fanqie.mjs';
+import { publishBook, getFanqieMaxChapter, getFanqieVolumes, createFanqieVolumes, renameFanqieVolume, numToCn, publishShortStoryOnFanqie, UnzooClient, validateSequentialChapters } from './fanqie.mjs';
+export { validateSequentialChapters };
 import { setBookPublish, parseTotalWords } from './books.mjs';
 import { loadBooks } from './store.mjs';
 import { assertPlatform } from './platform.mjs';
@@ -412,6 +413,22 @@ export async function previewPublish(book, { onLog = () => {} } = {}) {
   }
   const localMax = all.length ? all[all.length - 1].num : 0;
   const newCh = all.filter(c => c.num > fanqieMax);
+  // 🛡️ 严格顺序预检：待发新章必须严格从 fanqieMax + 1 起连续递增、无重号、无断号、分卷不倒退
+  if (newCh.length > 0) {
+    const seq = validateSequentialChapters(newCh, {
+      onlineMax: fanqieMax,
+      checkVolumeOrder: !!pc.matchVolumes,
+      volNumFn: (c) => bookVolNum(c.vol),
+    });
+    if (!seq.ok) {
+      onLog({ level: 'error', msg: `⛔ 顺序校验未通过：${seq.reason}` });
+      return {
+        ok: false, blocked: true, orderBlocked: true, reason: seq.reason, orderError: seq,
+        fanqieMax, fanqieRead: fqRead, floored, localMax,
+        newCount: newCh.length, from: newCh[0]?.num || null, to: newCh[newCh.length - 1]?.num || null,
+      };
+    }
+  }
   // 重写章：番茄已有(num≤fanqieMax)但本地正文在上次发布之后被改动 → 需 edit 同步
   const lastAt = pc.lastPublishAt || 0;
   const hashes = loadPublishedHashes(book);
@@ -653,6 +670,18 @@ export async function publishToFanqie(book, { limit = 0, confirmRewrites = false
   }
   if (limit > 0) { newCh = newCh.slice(0, limit); editCh = []; }   // 试发只走新章
   if (!newCh.length && !editCh.length) { onLog({ level: 'info', msg: '番茄已是最新，无新章/无重写章可发' }); return { ok: true, published: 0, fanqieMax }; }
+  // 🛡️ 严格顺序发布硬闸（发任何新章前必须校验：必须紧接 fanqieMax + 1，连续无断号、无重号、分卷不倒退）
+  if (newCh.length > 0) {
+    const seq = validateSequentialChapters(newCh, {
+      onlineMax: fanqieMax,
+      checkVolumeOrder: !!pc.matchVolumes,
+      volNumFn: (c) => bookVolNum(c.vol),
+    });
+    if (!seq.ok) {
+      onLog({ level: 'error', msg: `⛔ 顺序发布硬性拦截：${seq.reason}` });
+      return { ok: false, blocked: true, orderBlocked: true, status: 'blocked', reason: seq.reason, orderError: seq, published: 0 };
+    }
+  }
   // 番茄卷列表（按番茄展示顺序）——编辑模式靠它把「章所属卷名」换算成卷页序号去切卷。
   // 空数组=按单卷处理。matchVolumes 开时由 buildVolumeMap 顺带带回，不额外多跑一次页面。
   let fanqieVolumes = [];
@@ -743,6 +772,7 @@ export async function publishToFanqie(book, { limit = 0, confirmRewrites = false
   else onLog({ level: 'info', msg: '📅 立即发布（番茄无未来排期、未设每日限量）' });
   const baseConfig = {
     chaptersPerDay: pc.chaptersPerDay || 'max',
+    scheduleMode: !!sched.scheduled,
     scheduledStartDate: sched.start,
     initialDailyCount: sched.initialDailyCount || 0,
     scheduledTime: pc.scheduledTime || '',
@@ -751,6 +781,7 @@ export async function publishToFanqie(book, { limit = 0, confirmRewrites = false
     useAI: pc.useAI !== false,
     bookId: pc.bookId,
     fanqieVolumes,
+    onlineMax: fanqieMax,
   };
 
   // ⚠️ publishBook 一次只能跑一种模式（内部按 mode 选 editLoop / publishLoop），【绝不能混批】。
@@ -960,6 +991,18 @@ export async function previewQidian(book, { onLog = () => {} } = {}) {
   if (!m.ok) return { ok: false, platform: 'qidian', blocked: true, reason: m.reason, onlineMax: null, localMax, newCount: 0 };
 
   const newCh = all.filter(c => c.num > m.onlineMax);
+  // 🛡️ 起点严格顺序预检：新章必须从 onlineMax + 1 起严格连续、无重号/断号
+  if (newCh.length > 0) {
+    const seq = validateSequentialChapters(newCh, { onlineMax: m.onlineMax });
+    if (!seq.ok) {
+      onLog({ level: 'error', msg: `⛔ 起点顺序校验未通过：${seq.reason}` });
+      return {
+        ok: false, platform: 'qidian', blocked: true, orderBlocked: true, reason: seq.reason, orderError: seq,
+        onlineMax: m.onlineMax, localMax, newCount: newCh.length,
+        from: newCh[0]?.num || null, to: newCh[newCh.length - 1]?.num || null,
+      };
+    }
+  }
   const draftNums = new Set((m.drafts || []).map(d => d.num).filter(n => n > 0));
   const mode = pc.qidianMode || 'schedule';
   const perDay = Math.max(1, Math.min(4, parseInt(pc.chaptersPerDay, 10) || 2));
@@ -1038,6 +1081,14 @@ export async function publishToQidian(book, { limit = 0, mode = '', draft = fals
 
   let newCh = all.filter(c => c.num > m.onlineMax);
   if (effectiveMode === 'draft') {
+    // 存草稿箱模式：先校验全部待处理新章（含已在草稿箱的）本身严格连续无缺号，再过滤掉草稿箱里已有的
+    if (newCh.length > 0) {
+      const seqDraft = validateSequentialChapters(newCh, { onlineMax: m.onlineMax });
+      if (!seqDraft.ok) {
+        onLog({ level: 'error', msg: `⛔ 起点顺序发布硬性拦截：${seqDraft.reason}` });
+        return { ok: false, blocked: true, orderBlocked: true, status: 'blocked', reason: seqDraft.reason, orderError: seqDraft, published: 0 };
+      }
+    }
     newCh = newCh.filter(c => !draftByNum.has(c.num));
   }
   if (!newCh.length) {
@@ -1053,6 +1104,15 @@ export async function publishToQidian(book, { limit = 0, mode = '', draft = fals
     newCh = newCh.slice(0, limit);
   }
 
+  // 🛡️ 起点严格顺序硬闸（schedule / publish 模式必须紧接 onlineMax + 1 严格连续递增）
+  if (effectiveMode !== 'draft') {
+    const seq = validateSequentialChapters(newCh, { onlineMax: m.onlineMax });
+    if (!seq.ok) {
+      onLog({ level: 'error', msg: `⛔ 起点顺序发布硬性拦截：${seq.reason}` });
+      return { ok: false, blocked: true, orderBlocked: true, status: 'blocked', reason: seq.reason, orderError: seq, published: 0 };
+    }
+  }
+
   const perDay = Math.max(1, Math.min(4, parseInt(pc.chaptersPerDay, 10) || 2));
   const schedulePlan = effectiveMode === 'schedule'
     ? planQidianSchedule(newCh, {
@@ -1062,6 +1122,15 @@ export async function publishToQidian(book, { limit = 0, mode = '', draft = fals
       latestScheduleAt: m.latestScheduleAt || '',
     })
     : [];
+
+  // 🛡️ 校验定时排期时间严格递增（绝不允许后章定时早于前章）
+  for (let i = 1; i < schedulePlan.length; i++) {
+    if (String(schedulePlan[i].at) <= String(schedulePlan[i - 1].at)) {
+      const msg = `定时排期时间异常倒退：第 ${schedulePlan[i].num} 章(${schedulePlan[i].at}) 不晚于第 ${schedulePlan[i - 1].num} 章(${schedulePlan[i - 1].at})，已中止发布`;
+      onLog({ level: 'error', msg: '⛔ ' + msg });
+      return { ok: false, blocked: true, orderBlocked: true, status: 'blocked', reason: msg, published: 0 };
+    }
+  }
 
   onLog({
     level: 'info',
