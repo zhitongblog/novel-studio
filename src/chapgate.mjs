@@ -655,7 +655,95 @@ export function scanFanqieRedlines(text, {
   };
 }
 
-export function gateChapter({ text, prevText = '', history = '', names = [], banned = [], slopOff = {}, expoOff = false, hookOff = false, stereoOff = false, rhythmOff = false, registerOff = false, fanqieOff = false, oralSet, oralMarkers, minPerK, hardFloor, maxShare, minChars = 0, forbidFinale = false } = {}) {
+// ── 八、书级文风呼吸闸（toneGate，从 gate.json 读取）───────────────────────────────
+// 2026-12-08 加。根因：实测 180 章《武松》与头部爆款（《我在大宋当提刑》《大奉打更人》）对比，
+// 只要不锁「>65字无句号串烧句」「均段纯汉字」「短段占比」「古偶播音腔套词」，
+// 写到中后期必然悄悄滑回长句播音腔与古偶端着腔。
+// 仅在 gate.json 显式配置 toneGate 对象时启用，不影响旧书与既有测试。
+export const DEFAULT_GUOU_CLICHES = [
+  '微微颔首', '眸光如雪', '唇角浮出一丝淡笑', '神色愈发凝重',
+  '大喜过望', '瞳孔骤缩', '倒吸一口凉气', '神色平静如水',
+  '清冷的眼底', '双眸沉静', '秀气的眉峰', '不怒自威',
+  '防风羊角灯', '拉开帷幕', '谁也未曾料到',
+];
+
+export function scanToneGate(text, cfg = null) {
+  if (!cfg || typeof cfg !== 'object') {
+    return { enabled: false, ok: true, problems: [], long65Count: 0, maxSentHz: 0, avgParaHz: 0, shortParaPct: 0, avgSentHz: 0, bangs: 0, dashes: 0, guOuHits: [] };
+  }
+  const t = String(text || '').replace(/\r\n/g, '\n');
+  const paras = t.split('\n').map(s => s.trim()).filter(Boolean);
+  const paraLens = paras.map(hzCount).filter(n => n > 0);
+  const avgParaHz = paraLens.length ? +(paraLens.reduce((a, b) => a + b, 0) / paraLens.length).toFixed(1) : 0;
+  const shortParaPct = paraLens.length ? +(paraLens.filter(n => n <= 25).length / paraLens.length * 100).toFixed(1) : 0;
+
+  const rawSents = t.split(/[。！？…\n]+/).map(s => s.trim()).filter(Boolean);
+  const sentPairs = rawSents.map(s => ({ text: s, hz: hzCount(s) })).filter(x => x.hz > 0);
+  const avgSentHz = sentPairs.length ? +(sentPairs.reduce((a, b) => a + b.hz, 0) / sentPairs.length).toFixed(1) : 0;
+  const longAt = cfg.longSentAt ?? 65;
+  const longSents = sentPairs.filter(x => x.hz > longAt);
+  const maxSentHz = sentPairs.length ? Math.max(...sentPairs.map(x => x.hz)) : 0;
+
+  const bangs = (t.match(/[！!]/g) || []).length;
+  const doubleBangs = (t.match(/[！!]{2,}|[？?][！!]|[！!][？?]/g) || []).length;
+  const dashes = (t.match(/——/g) || []).length;
+
+  const cliches = Array.isArray(cfg.guOuCliches) && cfg.guOuCliches.length ? cfg.guOuCliches : DEFAULT_GUOU_CLICHES;
+  const guOuHits = [];
+  for (const w of cliches) {
+    if (!w) continue;
+    let idx = t.indexOf(w);
+    while (idx !== -1) {
+      guOuHits.push(w);
+      idx = t.indexOf(w, idx + w.length);
+    }
+  }
+
+  const problems = [];
+  if (cfg.maxLong65Sentences != null && longSents.length > cfg.maxLong65Sentences) {
+    const sample = longSents[0].text.slice(0, 32);
+    problems.push(`超长串烧句（>${longAt}纯汉字无句号）${longSents.length} 句（上限 ${cfg.maxLong65Sentences}，最长 ${maxSentHz} 字，例：「${sample}…」）`);
+  }
+  if (cfg.maxAvgParaHz != null && paraLens.length >= 5 && avgParaHz > cfg.maxAvgParaHz) {
+    problems.push(`均段纯汉字 ${avgParaHz}（上限 ${cfg.maxAvgParaHz}，手机端偏闷请拆段）`);
+  }
+  if (cfg.minShortParaPct != null && paraLens.length >= 5 && shortParaPct < cfg.minShortParaPct) {
+    problems.push(`≤25字短段占比 ${shortParaPct}%（下限 ${cfg.minShortParaPct}%，缺少呼吸感短段）`);
+  }
+  if (cfg.maxAvgSentHz != null && sentPairs.length >= 5 && avgSentHz > cfg.maxAvgSentHz) {
+    problems.push(`均句纯汉字 ${avgSentHz}（上限 ${cfg.maxAvgSentHz}，句子偏长请切短句号）`);
+  }
+  if (cfg.maxBangsPerChapter != null && bangs > cfg.maxBangsPerChapter) {
+    problems.push(`感叹号 ${bangs} 个（上限 ${cfg.maxBangsPerChapter}，请少用感叹号硬吼）`);
+  }
+  if (doubleBangs > 0) {
+    problems.push(`出现叠加惊叹/问叹号（!! / ?!）${doubleBangs} 处`);
+  }
+  if (cfg.maxDashesPerChapter != null && dashes > cfg.maxDashesPerChapter) {
+    problems.push(`破折号「——」${dashes} 处（上限 ${cfg.maxDashesPerChapter}）`);
+  }
+  if (cfg.maxGuOuCliches != null && guOuHits.length > cfg.maxGuOuCliches) {
+    const uniq = [...new Set(guOuHits)].slice(0, 5).join('、');
+    problems.push(`古偶/播音腔套词 ${guOuHits.length} 处（上限 ${cfg.maxGuOuCliches}：${uniq}）`);
+  }
+
+  return {
+    enabled: true,
+    ok: problems.length === 0,
+    problems,
+    long65Count: longSents.length,
+    maxSentHz,
+    avgParaHz,
+    shortParaPct,
+    avgSentHz,
+    bangs,
+    doubleBangs,
+    dashes,
+    guOuHits,
+  };
+}
+
+export function gateChapter({ text, prevText = '', history = '', names = [], banned = [], slopOff = {}, expoOff = false, hookOff = false, stereoOff = false, rhythmOff = false, registerOff = false, fanqieOff = false, toneGate = null, oralSet, oralMarkers, minPerK, hardFloor, maxShare, minChars = 0, forbidFinale = false } = {}) {
   const slop = scanSlop(text, slopOff);
   const stereo = stereoOff ? { problems: [], ok: true, said: 0, mood: 0, dialogues: 0, ratio: 0 } : scanStereotype(text);
   const rhythm = rhythmOff ? { problems: [], ok: true, paraCV: 0, longSentRatio: 0, oneSentRatio: 0 } : scanRhythm(text);
@@ -667,6 +755,7 @@ export function gateChapter({ text, prevText = '', history = '', names = [], ban
   const hook = (prevText && !hookOff) ? checkHookContinuity(prevText, text, names, { history }) : { raised: [], dropped: [], late: [], ok: true };
   const aiFormat = scanAiFormatTraces(text);
   const fanqie = fanqieOff ? { problems: [], notes: [], ok: true } : scanFanqieRedlines(text);
+  const tone = scanToneGate(text, toneGate);
   // problems = 必须改的；notes = 看一眼就行的（单处套话属于此类，见 scanSlop 顶部判据一）
   const problems = [], notes = [];
   if (minChars > 0) {
@@ -691,8 +780,9 @@ export function gateChapter({ text, prevText = '', history = '', names = [], ban
   for (const p of rhythm.problems) problems.push(p);
   for (const p of register.problems) problems.push(p);
   for (const p of fanqie.problems) problems.push(p);
+  for (const p of tone.problems) problems.push(p);
   for (const n of (fanqie.notes || [])) notes.push(n);
-  return { slop, banned: ban, exposition: expo, hook, stereo, rhythm, register, aiFormat, fanqie, ok: problems.length === 0, problems, notes };
+  return { slop, banned: ban, exposition: expo, hook, stereo, rhythm, register, aiFormat, fanqie, tone, ok: problems.length === 0, problems, notes };
 }
 
 // ── 跨章专名一致性：同一个角色有没有被写成两个名字 ──────────────────────
@@ -799,6 +889,7 @@ export function chapGateBatch(bookDir, from = 1, to = 0, onLog = () => {}, { for
       rhythmOff: Boolean(conf.rhythmOff),
       registerOff: Boolean(conf.registerOff),
       fanqieOff: Boolean(conf.fanqieOff),
+      toneGate: conf.toneGate || null,
       oralSet: conf.oralSet,
       oralMarkers: conf.oralMarkers,
       minPerK: th.minPerK ?? conf.minPerK,
