@@ -813,6 +813,7 @@ class FanqiePublisher {
 
     // 编辑模式
     if (config.editMode) {
+      this.filledMissing = [];
       this.editStartChapter = config.editStartChapter || 1;
       this.log(`编辑替换模式，从网站第 ${this.editStartChapter} 章开始`);
       this.emitProgress();
@@ -830,6 +831,7 @@ class FanqiePublisher {
       const seqCheck = validateSequentialChapters(pendingChapters, {
         onlineMax: (this.currentIndex === 0 && config.onlineMax != null) ? config.onlineMax : null,
         allowStartGap: !!config.allowStartGap,
+        allowBackfill: !!config.allowBackfill,
         requireContiguous: config.requireContiguous !== false,
         requireVolumeText: !!(config.matchVolumes && Array.isArray(config.fanqieVolumes) && config.fanqieVolumes.length > 1),
       });
@@ -1231,12 +1233,9 @@ class FanqiePublisher {
           this.pause(result.reason, result.message);
           return;
         } else if (result.notFound) {
-          // 【一个章号缺失不该毁掉整批】本地有、番茄没有的章号是常态：
-          // 《天皇》本地把 129《金流暗涌》改号成 089，而番茄上那一章还挂在第129章 → 番茄根本没有"第89章"。
-          // 原来这里同一章刷新重试 3 次就 pause 整批，230 章的活在第 36 章上停住（2026-09-14 实录）。
-          // 改成：同一章重试 2 次仍找不到 → 记下来、跳过、继续下一章。
-          // 但"系统性找不到"必须照旧拦住——连着 5 个【不同的】章都找不到，多半是卷选错/页面不对，
-          // 那时继续跑只会一路空转，直接停下让人来看。
+          // 🛡️ 替换时发现番茄丢失该章：先刷新重试 1 次排除页面未加载完；
+          // 确认线上确实缺失后，按「补发而非跳过」铁律直接调用 fillMissingChapter 补上该章！
+          // （仅在显式配置 fillMissingOnReplace === false 或仅改期 dateOnly 模式时才跳过）
           this._chapterTries = (this._chapterTries || 0) + 1;
           if (this._chapterTries < 2) {
             this.log(`⚠️ 未找到第 ${websiteChapterNum} 章，刷新页面重试…`);
@@ -1244,16 +1243,47 @@ class FanqiePublisher {
             await this.client.sleep(3000);
           } else {
             this._chapterTries = 0;
-            this.skipped = this.skipped || [];
-            this.skipped.push(websiteChapterNum);
-            this._consecutiveSkips = (this._consecutiveSkips || 0) + 1;
-            this.log(`⏭ 番茄上没有第 ${websiteChapterNum} 章（本地有、线上无）→ 跳过，继续下一章`);
-            if (this._consecutiveSkips >= 15) {
-              this.log(`⚠️ 连着 15 个章都找不到，多半是卷选错或页面不对，停下来等人看`);
-              this.pause('unknown_error', `连续 15 章在番茄上都找不到（最后一个是第 ${websiteChapterNum} 章），疑似卷/页面不对`);
-              return;
+            const shouldFill = this.config?.fillMissingOnReplace !== false && !chapter.dateOnly;
+            if (shouldFill) {
+              this.log(`🔧 替换确认番茄丢失第 ${websiteChapterNum} 章（本地有、线上无）→ 不跳过，直接补发该章！`);
+              const fillRes = await this.fillMissingChapter(chapter, websiteChapterNum);
+              if (fillRes?.success) {
+                this.filledMissing = this.filledMissing || [];
+                this.filledMissing.push(websiteChapterNum);
+                this.currentIndex++;
+                consecutiveFailures = 0;
+                this._consecutiveSkips = 0;
+                this._consecutiveLocked = 0;
+                const onlineMax = Number(this.config?.onlineMax || 0);
+                if (onlineMax > 0 && websiteChapterNum < onlineMax) {
+                  this.log(`⚠️ 第 ${websiteChapterNum} 章已补发（线上已有第 ${onlineMax} 章）：番茄新发章会落在目标卷末尾，请在上线后及时调整排序！`);
+                } else {
+                  this.log(`✅ 第 ${websiteChapterNum} 章缺失已直接补发成功`);
+                }
+                if (this.currentIndex < this.chapters.length && this.config) {
+                  const interval = this.config.intervalSeconds || 3;
+                  this.log(`等待 ${interval} 秒...`);
+                  await this.client.sleep(interval * 1000);
+                }
+              } else if (fillRes?.needsIntervention) {
+                this.pause(fillRes.reason || 'fill_missing_failed', fillRes.message || `补发缺失的第 ${websiteChapterNum} 章需要人工介入`);
+                return;
+              } else {
+                this.pause('fill_missing_failed', `补发缺失的第 ${websiteChapterNum} 章失败：${fillRes?.message || '未知原因'}（已硬停，绝不跳过）`);
+                return;
+              }
+            } else {
+              this.skipped = this.skipped || [];
+              this.skipped.push(websiteChapterNum);
+              this._consecutiveSkips = (this._consecutiveSkips || 0) + 1;
+              this.log(`⏭ 番茄上没有第 ${websiteChapterNum} 章（显式跳过/仅改期模式）→ 跳过，继续下一章`);
+              if (this._consecutiveSkips >= 15) {
+                this.log(`⚠️ 连着 15 个章都找不到，多半是卷选错或页面不对，停下来等人看`);
+                this.pause('unknown_error', `连续 15 章在番茄上都找不到（最后一个是第 ${websiteChapterNum} 章），疑似卷/页面不对`);
+                return;
+              }
+              this.currentIndex++;
             }
-            this.currentIndex++;
           }
         } else if (result.saveRejected) {
           // 番茄明确没收这次保存（如标题与别的章重名）——同一章原样重试只会再被拒一次，
@@ -1282,12 +1312,37 @@ class FanqiePublisher {
       this.status = 'completed';
       const sk = (this.skipped || []);
       const rj = (this.rejected || []);
-      this.log(`🎉 编辑完成！共编辑 ${this.chapters.length - sk.length - rj.length}/${this.chapters.length} 章`
-        + (sk.length ? `；${sk.length} 章番茄上没有、已跳过：${sk.join('、')}` : '')
+      const fm = (this.filledMissing || []);
+      this.log(`🎉 编辑完成！共处理 ${this.chapters.length - sk.length - rj.length}/${this.chapters.length} 章`
+        + (fm.length ? `（其中自动补发丢失章节 ${fm.length} 章：第 ${fm.join('、')} 章）` : '')
+        + (sk.length ? `；${sk.length} 章已跳过：${sk.join('、')}` : '')
         + (rj.length ? `；${rj.length} 章保存被番茄拒绝、需人工处理：${rj.map(x => `第${x.num}章（${x.reason}）`).join('、')}` : ''));
     }
 
     this.emitProgress();
+  }
+
+  // 替换模式下发现番茄丢失某章时的直接补发路径：打开新建章节页 → 按目标卷补发 → 切回章节管理页继续编辑后续章
+  async fillMissingChapter(chapter, websiteChapterNum) {
+    if (!this.config?.bookId) {
+      return { success: false, needsIntervention: true, reason: 'missing_book_id', message: `补发第 ${websiteChapterNum} 章缺少 bookId` };
+    }
+    const newUrl = `https://fanqienovel.com/main/writer/${this.config.bookId}/publish/?enter_from=newchapter`;
+    try {
+      await this.client.navigate(newUrl);
+    } catch {}
+    await dismissDialog(this.client.tabId);
+    await this.client.sleep(2500);
+    const pubRes = await this.publishChapter(chapter);
+    // 补发完切回章节管理页，便于后续章节继续按编辑模式推进
+    if (pubRes?.success && this.currentIndex + 1 < this.chapters.length) {
+      const volumeIdx = this.currentVolPage || this.config.volumeIndex || 1;
+      try {
+        await this.client.navigate(`https://fanqienovel.com/main/writer/chapter-manage/${this.config.bookId}&${volumeIdx}`);
+        await this.client.sleep(1500);
+      } catch {}
+    }
+    return pubRes;
   }
 
   async editChapter(chapter, websiteChapterNum) {
@@ -1719,10 +1774,13 @@ class FanqiePublisher {
     while (this.currentIndex < this.chapters.length && !this.shouldStop) {
       const chapter = this.chapters[this.currentIndex];
       const curNum = extractChapterNum(chapter);
-      if (lastPublishedNum != null && curNum !== lastPublishedNum + 1) {
+      const mustContiguous = this.config?.requireContiguous !== false;
+      if (lastPublishedNum != null && (mustContiguous ? curNum !== lastPublishedNum + 1 : curNum <= lastPublishedNum)) {
         this.pause(
           'order_violation',
-          `顺序发布硬性拦截：上一章为第 ${lastPublishedNum} 章，下一章必须是第 ${lastPublishedNum + 1} 章，实际为第 ${curNum || '?'} 章（${chapter.title || ''}）`
+          mustContiguous
+            ? `顺序发布硬性拦截：上一章为第 ${lastPublishedNum} 章，下一章必须是第 ${lastPublishedNum + 1} 章，实际为第 ${curNum || '?'} 章（${chapter.title || ''}）`
+            : `顺序补发硬性拦截：上一章为第 ${lastPublishedNum} 章，下一章必须严格递增，实际为第 ${curNum || '?'} 章（${chapter.title || ''}）`
         );
         return;
       }
@@ -3192,20 +3250,214 @@ function extractChapterNum(ch) {
 //      且首章必须严格等于 onlineMax + 1（除非显式 allowStartGap: true）；
 //   4) 多卷模式下可选校验每章都有目标卷名（requireVolumeText）且卷号单调不倒退（checkVolumeOrder）。
 // 返回 { ok: true, from, to, count } 或 { ok: false, code, reason, details }。
+// ===== 线上全卷章节完整性与顺序审计（纯函数 + 实时拉取）=====
+// 用于在发布前检查线上 1..maxNum 是否存在遗漏章节、重复章号或乱序，以及替换时精确拆出丢失章节直接补发。
+export function auditOnlineChapters(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const sorted = [...list].sort((a, b) => {
+    const va = Number(a?.volIdx || 0), vb = Number(b?.volIdx || 0);
+    if (va !== vb) return va - vb;
+    return Number(a?.idx || 0) - Number(b?.idx || 0);
+  });
+
+  const itemMap = {};
+  const counts = new Map();
+  const outOfOrder = [];
+  let maxNum = 0;
+  let prevNum = null;
+
+  for (const it of sorted) {
+    const num = extractChapterNum(it);
+    if (!Number.isInteger(num) || num <= 0) continue;
+    if (num > maxNum) maxNum = num;
+    if (!itemMap[num]) itemMap[num] = it;
+    if (!counts.has(num)) counts.set(num, []);
+    counts.get(num).push(it);
+
+    if (prevNum != null && num < prevNum) {
+      outOfOrder.push({
+        volIdx: it.volIdx || 0,
+        idx: it.idx || 0,
+        prevNum,
+        num,
+        title: it.title || '',
+        itemId: it.itemId || it.item_id || '',
+      });
+    }
+    prevNum = num;
+  }
+
+  const missing = [];
+  for (let n = 1; n <= maxNum; n++) {
+    if (!counts.has(n)) missing.push(n);
+  }
+  const duplicates = [];
+  for (const [num, entries] of counts.entries()) {
+    if (entries.length > 1) duplicates.push({ num, count: entries.length, entries });
+  }
+  duplicates.sort((a, b) => a.num - b.num);
+
+  const problems = [];
+  if (missing.length) {
+    const sample = missing.slice(0, 12).join('、') + (missing.length > 12 ? `…共${missing.length}章` : '');
+    problems.push(`线上 1–${maxNum} 缺少 ${missing.length} 章（第 ${sample} 章）`);
+  }
+  if (duplicates.length) {
+    const sample = duplicates.slice(0, 8).map(d => `第${d.num}章×${d.count}`).join('、');
+    problems.push(`线上存在重复章号（${sample}）`);
+  }
+  if (outOfOrder.length) {
+    const sample = outOfOrder.slice(0, 8).map(o => `${o.prevNum}→${o.num}`).join('、');
+    problems.push(`线上存在 ${outOfOrder.length} 处章节倒序/错位（${sample}）`);
+  }
+
+  return {
+    ok: problems.length === 0,
+    total: sorted.length,
+    maxNum,
+    itemMap,
+    missing,
+    duplicates,
+    outOfOrder,
+    summary: problems.length ? problems.join('；') : `线上 ${sorted.length} 章完整有序（1–${maxNum}，0 遗漏、0 乱序）`,
+  };
+}
+
+// 替换范围拆分器：把 from..to 中线上已存在的章放进 toEdit（自动附带 itemId），
+// 线上丢失的章放进 toFill（直接补发，绝不跳过），并提示是否因 num < onlineMax 需在上线后调序。
+export function partitionReplaceChapters(chapters, onlineItemMap = {}, { onlineMax = 0 } = {}) {
+  const toEdit = [];
+  const toFill = [];
+  const map = onlineItemMap || {};
+  const maxN = Number(onlineMax) || 0;
+
+  for (const ch of (chapters || [])) {
+    const num = extractChapterNum(ch);
+    const hit = Number.isInteger(num) ? map[num] : null;
+    if (hit) {
+      const itemId = typeof hit === 'string' ? hit : String(hit.itemId || hit.item_id || '');
+      toEdit.push({ ...ch, mode: 'edit', ...(itemId && !ch.itemId ? { itemId } : {}) });
+    } else {
+      toFill.push({ ...ch, mode: 'new', isMissingFill: true });
+    }
+  }
+  const reorderNums = toFill.map(c => extractChapterNum(c)).filter(n => Number.isInteger(n) && maxN > 0 && n < maxN);
+  return {
+    toEdit,
+    toFill,
+    missingNums: toFill.map(c => extractChapterNum(c)).filter(Number.isInteger),
+    needsReorderWarning: reorderNums.length > 0,
+    reorderNums,
+  };
+}
+
+// 实时通过番茄官方全卷接口审计线上全部章节（只读，耗时 ~1s）
+export async function getFanqieChapterAudit({ profilePath, bookId, onLog, client: injectedClient } = {}) {
+  const log = (msg, level = 'info') => { try { onLog && onLog({ level, msg }); } catch {} };
+  if (!bookId) return { ok: false, error: '缺少 bookId' };
+  const client = injectedClient || new UnzooClient(profilePath || null, onLog || null);
+  try {
+    await client.ensureTabId();
+    const curUrl = String(await client.evaluate('location.href') || '');
+    if (!curUrl.includes('fanqienovel.com')) {
+      await client.navigate(`https://fanqienovel.com/main/writer/chapter-manage/${bookId}&1`);
+      await client.sleep(2500);
+    }
+    const key = '__ns_fq_audit_' + Date.now();
+    await client.evaluate(`(function(){
+      window[${JSON.stringify(key)}] = 'PENDING';
+      (async function(){
+        try {
+          var api = 'https://fanqienovel.com/api/author';
+          var cm = 'aid=2503&app_name=muye_novel';
+          var bid = ${JSON.stringify(String(bookId))};
+          var vj = await fetch(api + '/volume/volume_list/v1?' + cm + '&book_id=' + bid + '&_=' + Date.now(), { credentials: 'include', cache: 'no-store' }).then(function(r){ return r.json(); });
+          var vols = (vj && vj.data && (vj.data.volume_list || vj.data.list || vj.data.volumes)) || [];
+          vols.sort(function(a, b){ return Number(a.index || 0) - Number(b.index || 0); });
+          var all = [];
+          for (var vi = 0; vi < vols.length; vi++) {
+            var v = vols[vi];
+            var pages = Math.max(1, Math.ceil((v.item_count || 200) / 100) + 1);
+            for (var p = 0; p < pages; p++) {
+              var cj = await fetch(api + '/chapter/chapter_list/v1?' + cm + '&book_id=' + bid + '&volume_id=' + v.volume_id + '&page_index=' + p + '&page_count=100&status=0&_=' + Date.now(), { credentials: 'include', cache: 'no-store' }).then(function(r){ return r.json(); });
+              var l = (cj && cj.data && (cj.data.item_list || cj.data.chapter_list || cj.data.list || cj.data.items)) || [];
+              for (var j = 0; j < l.length; j++) {
+                var it = l[j];
+                all.push({
+                  volIdx: Number(v.index || (vi + 1)),
+                  volumeId: String(v.volume_id || ''),
+                  volumeName: String(v.volume_name || ''),
+                  idx: Number(it.index || 0),
+                  itemId: String(it.item_id || ''),
+                  title: String(it.title || ''),
+                  displayStatus: Number(it.display_status || 0),
+                  timerTime: it.timer_time ? Number(it.timer_time) : 0,
+                });
+              }
+              if (l.length < 100) break;
+            }
+          }
+          window[${JSON.stringify(key)}] = JSON.stringify({ ok: true, items: all });
+        } catch (e) {
+          window[${JSON.stringify(key)}] = JSON.stringify({ ok: false, error: String(e && e.message || e) });
+        }
+      })();
+      return 1;
+    })()`);
+    for (let w = 0; w < 50; w++) {
+      await client.sleep(300);
+      const raw = await client.evaluate(`window[${JSON.stringify(key)}]`);
+      if (raw && raw !== 'PENDING') {
+        const parsed = JSON.parse(raw);
+        if (!parsed.ok) return { ok: false, error: parsed.error || '拉取番茄章节列表失败' };
+        const audit = auditOnlineChapters(parsed.items || []);
+        return { fetched: true, ...audit };
+      }
+    }
+    return { fetched: false, ok: false, error: '拉取番茄章节列表超时' };
+  } catch (e) {
+    log('⚠️ 线上章节完整性审计失败：' + (e.message || e), 'warn');
+    return { fetched: false, ok: false, error: e.message || String(e) };
+  }
+}
+
 export function validateSequentialChapters(chapters, {
   onlineMax = null,
+  expectedFrom = null,
+  expectedTo = null,
   allowStartGap = false,
+  allowBackfill = false,
   requireContiguous = true,
   requireVolumeText = false,
   checkVolumeOrder = false,
   volNumFn = null,
+  onlineAudit = null,
 } = {}) {
   if (!Array.isArray(chapters) || chapters.length === 0) {
     return { ok: false, code: 'empty', reason: '待发布章节列表为空', details: {} };
   }
 
+  // 若传入了线上全卷审计结果且存在缺失/重号/乱序，严禁盲目追加发布
+  if (onlineAudit && onlineAudit.ok === false) {
+    const code = (onlineAudit.missing && onlineAudit.missing.length) ? 'online_gap'
+      : (onlineAudit.duplicates && onlineAudit.duplicates.length) ? 'online_duplicate'
+      : 'online_out_of_order';
+    return {
+      ok: false,
+      code,
+      reason: `线上已有章节异常，禁止继续盲发：${onlineAudit.summary}。请先补齐/修正线上异常章节后再继续发布！`,
+      details: {
+        missing: onlineAudit.missing || [],
+        duplicates: onlineAudit.duplicates || [],
+        outOfOrder: onlineAudit.outOfOrder || [],
+      },
+    };
+  }
+
   const hasOnline = onlineMax != null && onlineMax !== '' && Number.isFinite(Number(onlineMax)) && Number(onlineMax) >= 0;
   const baseMax = hasOnline ? Number(onlineMax) : null;
+  const hasExpFrom = expectedFrom != null && Number.isFinite(Number(expectedFrom)) && Number(expectedFrom) > 0;
+  const hasExpTo = expectedTo != null && Number.isFinite(Number(expectedTo)) && Number(expectedTo) > 0;
 
   const seen = new Set();
   const nums = [];
@@ -3233,7 +3485,7 @@ export function validateSequentialChapters(chapters, {
       };
     }
 
-    if (hasOnline && num <= baseMax) {
+    if (hasOnline && !allowBackfill && num <= baseMax) {
       return {
         ok: false,
         code: 'backfill',
@@ -3262,7 +3514,7 @@ export function validateSequentialChapters(chapters, {
           details: { index: i, prev: prevNum, cur: num, missingFrom: missFrom, missingTo: missTo },
         };
       }
-    } else if (hasOnline && !allowStartGap && num !== baseMax + 1) {
+    } else if (hasOnline && !allowStartGap && !allowBackfill && num !== baseMax + 1) {
       const missFrom = baseMax + 1;
       const missTo = num - 1;
       const missLabel = missFrom === missTo ? `第 ${missFrom} 章` : `第 ${missFrom}–${missTo} 章`;
@@ -3303,6 +3555,30 @@ export function validateSequentialChapters(chapters, {
     seen.add(num);
     nums.push(num);
     prevNum = num;
+  }
+
+  // 若指定了完整区间 [expectedFrom, expectedTo]，严禁首尾遗漏
+  if (hasExpFrom && nums[0] !== Number(expectedFrom)) {
+    const missFrom = Number(expectedFrom);
+    const missTo = nums[0] - 1;
+    const missLabel = missFrom === missTo ? `第 ${missFrom} 章` : `第 ${missFrom}–${missTo} 章`;
+    return {
+      ok: false,
+      code: 'range_start_missing',
+      reason: `目标区间要求从第 ${expectedFrom} 章起，但本地缺少 ${missLabel}（首章为第 ${nums[0]} 章），已中止发布`,
+      details: { expectedFrom: Number(expectedFrom), actualFirst: nums[0], missingFrom: missFrom, missingTo: missTo },
+    };
+  }
+  if (hasExpTo && nums[nums.length - 1] !== Number(expectedTo)) {
+    const missFrom = nums[nums.length - 1] + 1;
+    const missTo = Number(expectedTo);
+    const missLabel = missFrom === missTo ? `第 ${missFrom} 章` : `第 ${missFrom}–${missTo} 章`;
+    return {
+      ok: false,
+      code: 'range_end_missing',
+      reason: `目标区间要求到第 ${expectedTo} 章止，但本地缺少 ${missLabel}（末章为第 ${nums[nums.length - 1]} 章），已中止发布`,
+      details: { expectedTo: Number(expectedTo), actualLast: nums[nums.length - 1], missingFrom: missFrom, missingTo: missTo },
+    };
   }
 
   return { ok: true, from: nums[0], to: nums[nums.length - 1], count: nums.length };
@@ -3377,6 +3653,8 @@ export async function publishBook({ profilePath, bookId, bookName, chapters, con
     matchVolumes: !!config.matchVolumes,
     onlineMax: config.onlineMax != null ? config.onlineMax : null,
     allowStartGap: !!config.allowStartGap,
+    allowBackfill: !!config.allowBackfill,
+    fillMissingOnReplace: config.fillMissingOnReplace !== false,
     requireContiguous: config.requireContiguous !== false,
     // 番茄卷列表（按番茄展示顺序）。编辑模式靠它把「章所属卷名」换算成卷页序号去切卷；
     // 空数组=当单卷处理（维持旧行为）。由 publish.mjs 从 buildVolumeMap/getFanqieVolumes 传入。
@@ -3388,6 +3666,7 @@ export async function publishBook({ profilePath, bookId, bookName, chapters, con
     const seq = validateSequentialChapters(mapped, {
       onlineMax: innerConfig.onlineMax,
       allowStartGap: innerConfig.allowStartGap,
+      allowBackfill: innerConfig.allowBackfill,
       requireContiguous: innerConfig.requireContiguous,
       requireVolumeText: !!(innerConfig.matchVolumes && innerConfig.fanqieVolumes.length > 1),
     });
@@ -3547,9 +3826,10 @@ export async function publishBook({ profilePath, bookId, bookName, chapters, con
         ? { num: lastChapterObj.chapterNumber, title: lastChapterObj.title }
         : null,
       status: publisher.status,
-      // 编辑模式下被番茄拒收、已跳过的章（章号 + 原因）——上层据此不记指纹基线，下次同步还会再试
+      // 编辑模式下被番茄拒收、已跳过、以及自动补发的丢失章节
       rejected: (publisher.rejected || []).slice(),
       skipped: (publisher.skipped || []).slice(),
+      filledMissing: (publisher.filledMissing || []).slice(),
       error: ok ? null : (publisher.lastError || (stopped ? '已手动停止' : publisher.status === 'paused' ? '已暂停' : null)),
     };
   } catch (err) {

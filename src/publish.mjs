@@ -3,8 +3,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { publishBook, getFanqieMaxChapter, getFanqieVolumes, createFanqieVolumes, renameFanqieVolume, numToCn, publishShortStoryOnFanqie, UnzooClient, validateSequentialChapters } from './fanqie.mjs';
-export { validateSequentialChapters };
+import { publishBook, getFanqieMaxChapter, getFanqieChapterAudit, auditOnlineChapters, partitionReplaceChapters, getFanqieVolumes, createFanqieVolumes, renameFanqieVolume, numToCn, publishShortStoryOnFanqie, UnzooClient, validateSequentialChapters } from './fanqie.mjs';
+export { validateSequentialChapters, auditOnlineChapters, partitionReplaceChapters };
 import { setBookPublish, parseTotalWords } from './books.mjs';
 import { loadBooks } from './store.mjs';
 import { assertPlatform } from './platform.mjs';
@@ -413,21 +413,50 @@ export async function previewPublish(book, { onLog = () => {} } = {}) {
   }
   const localMax = all.length ? all[all.length - 1].num : 0;
   const newCh = all.filter(c => c.num > fanqieMax);
-  // 🛡️ 严格顺序预检：待发新章必须严格从 fanqieMax + 1 起连续递增、无重号、无断号、分卷不倒退
+  // 🛡️ 全量完整性与顺序预检：
+  //   1) 校验本地 1..localMax 是否存在缺失章节（不能有遗漏）；
+  //   2) 实时审计番茄全卷 1..fanqieMax 是否存在线上缺失/重号/乱序；
+  //   3) 校验待发新章严格从 fanqieMax + 1 起连续递增、无重号、无断号、分卷不倒退。
+  let onlineAudit = null;
+  if (fanqieMax > 0) {
+    const a = await getFanqieChapterAudit({ profilePath: pc.profilePath, bookId: pc.bookId, onLog });
+    if (a && a.fetched) onlineAudit = a;
+  }
+  const localMissing = [];
+  if (all.length > 0) {
+    const localSet = new Set(all.map(c => c.num));
+    for (let n = 1; n <= localMax; n++) {
+      if (!localSet.has(n)) localMissing.push(n);
+    }
+  }
+  if (onlineAudit && !onlineAudit.ok) {
+    onLog({ level: 'error', msg: `⛔ 线上章节完整性/顺序校验告警：${onlineAudit.summary}` });
+  }
+  if (localMissing.length > 0) {
+    onLog({ level: 'warn', msg: `⚠️ 本地 1–${localMax} 缺少 ${localMissing.length} 章（第 ${localMissing.slice(0, 12).join('、')}${localMissing.length > 12 ? '…' : ''} 章）` });
+  }
   if (newCh.length > 0) {
     const seq = validateSequentialChapters(newCh, {
       onlineMax: fanqieMax,
       checkVolumeOrder: !!pc.matchVolumes,
       volNumFn: (c) => bookVolNum(c.vol),
+      onlineAudit,
     });
     if (!seq.ok) {
       onLog({ level: 'error', msg: `⛔ 顺序校验未通过：${seq.reason}` });
       return {
         ok: false, blocked: true, orderBlocked: true, reason: seq.reason, orderError: seq,
+        onlineAudit, localMissing,
         fanqieMax, fanqieRead: fqRead, floored, localMax,
         newCount: newCh.length, from: newCh[0]?.num || null, to: newCh[newCh.length - 1]?.num || null,
       };
     }
+  } else if (onlineAudit && !onlineAudit.ok) {
+    return {
+      ok: false, blocked: true, orderBlocked: true, reason: `线上已有章节存在遗漏或乱序：${onlineAudit.summary}`,
+      onlineAudit, localMissing,
+      fanqieMax, fanqieRead: fqRead, floored, localMax, newCount: 0,
+    };
   }
   // 重写章：番茄已有(num≤fanqieMax)但本地正文在上次发布之后被改动 → 需 edit 同步
   const lastAt = pc.lastPublishAt || 0;
@@ -465,6 +494,7 @@ export async function previewPublish(book, { onLog = () => {} } = {}) {
   }
   return {
     ok: true, fanqieMax, fanqieRead: fqRead, floored, approx: !!fm.approx, localMax,
+    onlineAudit, localMissing,
     cadence, coverDays: cover,
     newCount: newCh.length, from: newCh[0]?.num || null, to: newCh[newCh.length - 1]?.num || null,
     titles: newCh.slice(0, 5).map(c => c.title),
@@ -570,11 +600,22 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
     }
     return { ok: false, published: 0, error: '列表页改期超时' };
   }
-  let chs = loadPublishChapters(book).filter(c => c.num >= from && c.num <= to)
+  const fullRangeChs = loadPublishChapters(book).filter(c => c.num >= from && c.num <= to);
+  if (!fullRangeChs.length) { onLog({ level: 'info', msg: `第 ${from}-${to} 章本地为空，无可重发` }); return { ok: true, edited: 0 }; }
+  // 🛡️ 替换前严格校验本地 from..to 区间完整无遗漏、严格升序无重号
+  const rangeSeq = validateSequentialChapters(fullRangeChs, {
+    expectedFrom: from,
+    expectedTo: to,
+    requireContiguous: true,
+  });
+  if (!rangeSeq.ok) {
+    onLog({ level: 'error', msg: `⛔ 替换前本地完整性校验未通过：${rangeSeq.reason}` });
+    return { ok: false, blocked: true, orderBlocked: true, reason: rangeSeq.reason, orderError: rangeSeq, edited: 0, filledMissing: [] };
+  }
+  let chs = fullRangeChs
     .map(c => ({ ...c, mode: 'edit', ...(dates && dates[c.num] ? { scheduleDate: dates[c.num] } : {}), ...(dateOnly ? { dateOnly: true } : {}) }));
   if (limit > 0) chs = chs.slice(0, limit);
-  if (!chs.length) { onLog({ level: 'info', msg: `第 ${from}-${to} 章本地为空，无可重发` }); return { ok: true, edited: 0 }; }
-  onLog({ level: 'act', msg: `编辑替换番茄第 ${chs[0].num}–${chs[chs.length - 1].num} 章（共 ${chs.length} 章，用清洗后正文）…` });
+  onLog({ level: 'act', msg: `编辑替换番茄第 ${chs[0].num}–${chs[chs.length - 1].num} 章（共 ${chs.length} 章，发现线上丢失章节将直接补发而非跳过）…` });
   // 番茄章节管理页一次只显示一个卷。不带卷信息就只会在第1卷里找，多卷书第2卷起的章永远找不到
   // → 连续3次 notFound → 编辑模式直接停。故这里先读番茄卷列表并给每章标好所属卷名。
   let fanqieVolumes = [];
@@ -583,14 +624,37 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
     if (vm.ok && !vm.single && Array.isArray(vm.fanqieVolumes) && vm.fanqieVolumes.length > 1) {
       fanqieVolumes = vm.fanqieVolumes;
       for (const c of chs) c.volumeText = vm.map[c.vol] || '';
-      onLog({ level: 'info', msg: `番茄共 ${fanqieVolumes.length} 卷，编辑时按章所属卷自动切卷` });
+      onLog({ level: 'info', msg: `番茄共 ${fanqieVolumes.length} 卷，替换/补发时按章所属卷自动切卷` });
     }
   } catch (e) { onLog({ level: 'warn', msg: '读番茄卷列表失败（编辑将只在当前卷查找）：' + (e.message || e) }); }
+
+  // 🛡️ 替换前实时盘点番茄线上章节：已存在的走编辑替换（附直达 item_id），丢失的直接拆出走补发，绝不跳过！
+  let toEdit = chs;
+  let toFill = [];
+  let onlineMax = Number(pc.publishedMax || 0);
+  let reorderNums = [];
+  if (!dateOnly) {
+    const audit = await getFanqieChapterAudit({ profilePath: pc.profilePath, bookId: pc.bookId, onLog });
+    if (audit && audit.fetched) {
+      onlineMax = Math.max(onlineMax, audit.maxNum || 0);
+      const part = partitionReplaceChapters(chs, audit.itemMap, { onlineMax });
+      toEdit = part.toEdit;
+      toFill = part.toFill;
+      reorderNums = part.reorderNums;
+      if (toFill.length > 0) {
+        onLog({ level: 'warn', msg: `🔧 替换检测：线上丢失 ${toFill.length} 章（第 ${part.missingNums.join('、')} 章），不再跳过，将在替换后直接补发！` });
+        if (part.needsReorderWarning) {
+          onLog({ level: 'warn', msg: `⚠️ 注意：补发的第 ${part.reorderNums.join('、')} 章号小于线上最大章号（第 ${onlineMax} 章），番茄新建章会落在目标卷末尾，上线后请及时调整排序！` });
+        }
+      }
+    }
+  }
+
   // useAI 必须带上：原来这里漏了它，编辑重发一律按「否」申报，书里设了「是」也不管用（2026-10-02 国术实证）
   const byNum = new Map(chs.map(c => [c.num, c]));
   const wrappedOnLog = (e) => {
     try {
-      const m = String(e?.msg || '').match(/✅\s*第\s*(\d+)\s*章编辑成功/);
+      const m = String(e?.msg || '').match(/✅\s*第\s*(\d+)\s*章(?:编辑成功|缺失已直接补发成功)/);
       if (m) {
         const num = parseInt(m[1], 10);
         const ch = byNum.get(num);
@@ -604,23 +668,82 @@ export async function republishRange(book, { from, to, limit = 0, dates = null, 
     onLog(e);
   };
   const pacedInterval = Number(intervalSeconds) > 0 ? Number(intervalSeconds) : Math.max(Number(pc.intervalSeconds) || 3, chs.length > 1 ? 8 : 3);
-  const config = { editMode: true, bookId: pc.bookId, intervalSeconds: pacedInterval, fanqieVolumes, useAI: pc.useAI !== false };
-  const r = await publishBook({ profilePath: pc.profilePath, bookId: pc.bookId, bookName: pc.bookName || book.title, chapters: chs, config, onLog: wrappedOnLog });
-  // 手工重发过的章要刷新指纹基线（即使中途因每日字数上限中断，也把已成功替换的章写入指纹基线）。
-  if (r.ok || (r.published || 0) > 0) {
+  const config = {
+    editMode: true,
+    bookId: pc.bookId,
+    intervalSeconds: pacedInterval,
+    fanqieVolumes,
+    matchVolumes: !!pc.matchVolumes,
+    useAI: pc.useAI !== false,
+    onlineMax,
+    fillMissingOnReplace: !dateOnly,
+  };
+  let r = { ok: true, published: 0, rejected: [], skipped: [], filledMissing: [], status: 'completed', error: null };
+  if (toEdit.length > 0) {
+    r = await publishBook({ profilePath: pc.profilePath, bookId: pc.bookId, bookName: pc.bookName || book.title, chapters: toEdit, config, onLog: wrappedOnLog });
+  }
+  let fillRes = null;
+  if (toFill.length > 0 && !r.stopped) {
+    const fm = await getFanqieMaxChapter({ profilePath: pc.profilePath, bookId: pc.bookId, onLog }).catch(() => ({}));
+    const sched = resolveSchedule(pc, fm?.latestDate || '', fm?.latestDateCount || 0);
+    onLog({ level: 'act', msg: `🔧 直接补发替换区间内丢失的 ${toFill.length} 章：第 ${toFill.map(c => c.num).join('、')} 章…` });
+    fillRes = await publishBook({
+      profilePath: pc.profilePath,
+      bookId: pc.bookId,
+      bookName: pc.bookName || book.title,
+      chapters: toFill,
+      config: {
+        chaptersPerDay: pc.chaptersPerDay || 'max',
+        scheduleMode: !!sched.scheduled,
+        scheduledStartDate: sched.start,
+        initialDailyCount: sched.initialDailyCount || 0,
+        scheduledTime: pc.scheduledTime || '',
+        intervalSeconds: pacedInterval,
+        matchVolumes: !!pc.matchVolumes,
+        useAI: pc.useAI !== false,
+        bookId: pc.bookId,
+        fanqieVolumes,
+        onlineMax,
+        allowBackfill: true,
+        allowStartGap: true,
+        requireContiguous: false,
+      },
+      onLog: wrappedOnLog,
+    });
+  }
+  // 手工重发/补发过的章要刷新指纹基线
+  const filledOk = fillRes?.published || 0;
+  const filledNums = [
+    ...(r.filledMissing || []),
+    ...toFill.slice(0, filledOk).map(c => c.num),
+  ];
+  if (r.ok || (r.published || 0) > 0 || filledOk > 0) {
     const hs = loadPublishedHashes(book);
-    // 被番茄拒收或未找到跳过的章没改上去——不能记成"已同步"，否则下次自动同步会以为线上已是新稿
     const rejected = new Set([
       ...(r.rejected || []).map(x => String(x.num)),
       ...(r.skipped || []).map(x => String(x)),
     ]);
-    const processedCount = r.ok ? chs.length : Math.min(chs.length, r.published || 0);
-    for (const c of chs.slice(0, processedCount)) {
+    const processedEdit = r.ok ? toEdit.length : Math.min(toEdit.length, r.published || 0);
+    for (const c of toEdit.slice(0, processedEdit)) {
       if (c && c.num && c.hash && !rejected.has(String(c.num))) hs[String(c.num)] = c.hash;
+    }
+    for (const c of toFill.slice(0, filledOk)) {
+      if (c && c.num && c.hash) hs[String(c.num)] = c.hash;
     }
     savePublishedHashes(book, hs);
   }
-  return { ok: !!r.ok, attempted: chs.length, ...r };
+  const overallOk = !!r.ok && (!fillRes || !!fillRes.ok);
+  return {
+    ok: overallOk,
+    attempted: chs.length,
+    ...r,
+    published: (r.published || 0) + filledOk,
+    edited: r.published || 0,
+    filledMissing: filledNums,
+    needsReorderWarning: reorderNums.length > 0 && filledNums.length > 0,
+    reorderNums,
+    error: r.error || fillRes?.error || null,
+  };
 }
 
 // 真发：把番茄还没有的新章发到番茄（按 per-book 配置：账号/书/卷开关/每日数/预约）。limit 可只发前 N 章（首测用）。
@@ -670,16 +793,24 @@ export async function publishToFanqie(book, { limit = 0, confirmRewrites = false
   }
   if (limit > 0) { newCh = newCh.slice(0, limit); editCh = []; }   // 试发只走新章
   if (!newCh.length && !editCh.length) { onLog({ level: 'info', msg: '番茄已是最新，无新章/无重写章可发' }); return { ok: true, published: 0, fanqieMax }; }
-  // 🛡️ 严格顺序发布硬闸（发任何新章前必须校验：必须紧接 fanqieMax + 1，连续无断号、无重号、分卷不倒退）
+  // 🛡️ 严格顺序与线上完整性硬闸：
+  //   1) 实时审计线上 1..fanqieMax 是否有遗漏、重号或乱序（默认严禁带病盲发）；
+  //   2) 发任何新章前必须校验紧接 fanqieMax + 1，连续无断号、无重号、分卷不倒退。
+  let onlineAudit = null;
+  if (fanqieMax > 0) {
+    const a = await getFanqieChapterAudit({ profilePath: pc.profilePath, bookId: pc.bookId, onLog });
+    if (a && a.fetched) onlineAudit = a;
+  }
   if (newCh.length > 0) {
     const seq = validateSequentialChapters(newCh, {
       onlineMax: fanqieMax,
       checkVolumeOrder: !!pc.matchVolumes,
       volNumFn: (c) => bookVolNum(c.vol),
+      onlineAudit,
     });
     if (!seq.ok) {
-      onLog({ level: 'error', msg: `⛔ 顺序发布硬性拦截：${seq.reason}` });
-      return { ok: false, blocked: true, orderBlocked: true, status: 'blocked', reason: seq.reason, orderError: seq, published: 0 };
+      onLog({ level: 'error', msg: `⛔ 顺序/完整性发布硬性拦截：${seq.reason}` });
+      return { ok: false, blocked: true, orderBlocked: true, status: 'blocked', reason: seq.reason, orderError: seq, onlineAudit, published: 0 };
     }
   }
   // 番茄卷列表（按番茄展示顺序）——编辑模式靠它把「章所属卷名」换算成卷页序号去切卷。
@@ -860,30 +991,60 @@ export async function publishToFanqie(book, { limit = 0, confirmRewrites = false
   }
 
   if (editCh.length) {
-    onLog({ level: 'act', msg: `edit 覆盖 ${editCh.length} 章（重写 ${rewritten.length}、未记账 ${unbased.length}）：第 ${editCh.map(c => c.num).join('、')} 章` });
-    const editByNum = new Map(editCh.map(c => [c.num, c]));
-    const editOnLog = (e) => {
-      try {
-        const m = String(e?.msg || '').match(/✅\s*第\s*(\d+)\s*章编辑成功/);
-        if (m) {
-          const num = parseInt(m[1], 10);
-          const ch = editByNum.get(num);
-          if (ch && ch.hash) {
-            const hs = loadPublishedHashes(book);
-            hs[String(num)] = ch.hash;
-            savePublishedHashes(book, hs);
+    // 替换同步若发现部分章在线上丢失，不再跳过，直接拆出补发
+    let syncEditCh = editCh;
+    let syncFillCh = [];
+    if (onlineAudit && onlineAudit.fetched) {
+      const part = partitionReplaceChapters(editCh, onlineAudit.itemMap, { onlineMax: fanqieMax });
+      syncEditCh = part.toEdit;
+      syncFillCh = part.toFill;
+      if (syncFillCh.length > 0) {
+        onLog({ level: 'warn', msg: `🔧 同步替换发现线上丢失 ${syncFillCh.length} 章（第 ${part.missingNums.join('、')} 章），不再跳过，将直接补发！` });
+      }
+    }
+    if (syncEditCh.length) {
+      onLog({ level: 'act', msg: `edit 覆盖 ${syncEditCh.length} 章（重写 ${rewritten.length}、未记账 ${unbased.length}）：第 ${syncEditCh.map(c => c.num).join('、')} 章` });
+      const editByNum = new Map(syncEditCh.map(c => [c.num, c]));
+      const editOnLog = (e) => {
+        try {
+          const m = String(e?.msg || '').match(/✅\s*第\s*(\d+)\s*章(?:编辑成功|缺失已直接补发成功)/);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            const ch = editByNum.get(num);
+            if (ch && ch.hash) {
+              const hs = loadPublishedHashes(book);
+              hs[String(num)] = ch.hash;
+              savePublishedHashes(book, hs);
+            }
           }
+        } catch {}
+        onLog(e);
+      };
+      editRes = await publishBook({
+        profilePath: pc.profilePath, bookId: pc.bookId, bookName: pc.bookName || book.title,
+        chapters: syncEditCh, config: { ...baseConfig, editMode: true, fillMissingOnReplace: true }, onLog: editOnLog,
+      });
+      runs.push(editRes);
+      if (!editRes.ok) {
+        onLog({ level: 'warn', msg: `⚠️ edit 覆盖已完成 ${editRes.published || 0}/${syncEditCh.length} 章（${editRes.error || editRes.status}），已完成的指纹已实时保存，其余待次日额度恢复后续传` });
+      }
+    }
+    if (syncFillCh.length > 0 && !editRes?.stopped) {
+      onLog({ level: 'act', msg: `🔧 补发替换中发现的线上丢失章（共 ${syncFillCh.length} 章）：第 ${syncFillCh.map(c => c.num).join('、')} 章…` });
+      const fillRes = await publishBook({
+        profilePath: pc.profilePath, bookId: pc.bookId, bookName: pc.bookName || book.title,
+        chapters: syncFillCh,
+        config: { ...baseConfig, allowBackfill: true, allowStartGap: true, requireContiguous: false },
+        onLog,
+      });
+      runs.push(fillRes);
+      if ((fillRes?.published || 0) > 0) {
+        const hs = loadPublishedHashes(book);
+        for (const c of syncFillCh.slice(0, fillRes.published)) {
+          if (c && c.num && c.hash) hs[String(c.num)] = c.hash;
         }
-      } catch {}
-      onLog(e);
-    };
-    editRes = await publishBook({
-      profilePath: pc.profilePath, bookId: pc.bookId, bookName: pc.bookName || book.title,
-      chapters: editCh, config: { ...baseConfig, editMode: true }, onLog: editOnLog,
-    });
-    runs.push(editRes);
-    if (!editRes.ok) {
-      onLog({ level: 'warn', msg: `⚠️ edit 覆盖已完成 ${editRes.published || 0}/${editCh.length} 章（${editRes.error || editRes.status}），已完成的指纹已实时保存，其余待次日额度恢复后续传` });
+        savePublishedHashes(book, hs);
+      }
     }
   }
 

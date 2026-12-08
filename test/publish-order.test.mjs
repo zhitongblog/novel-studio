@@ -9,10 +9,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validateSequentialChapters,
+  auditOnlineChapters,
+  partitionReplaceChapters,
   publishBook,
   FanqiePublisher,
 } from '../src/fanqie.mjs';
-import { validateSequentialChapters as reExportedValidator, bookVolNum } from '../src/publish.mjs';
+import {
+  validateSequentialChapters as reExportedValidator,
+  auditOnlineChapters as reExportedAudit,
+  partitionReplaceChapters as reExportedPartition,
+  bookVolNum,
+} from '../src/publish.mjs';
 
 const mkCh = (num, extra = {}) => ({
   num,
@@ -258,4 +265,116 @@ test('FanqiePublisher.publishChapter：提交后未确认离开编辑页必须�
   assert.equal(r.success, false);
   assert.equal(r.needsIntervention, true);
   assert.equal(r.reason, 'publish_uncertain');
+});
+
+test('auditOnlineChapters：精准识别线上遗漏章节、重复章号与倒序错位', () => {
+  assert.strictEqual(reExportedAudit, auditOnlineChapters);
+  assert.strictEqual(reExportedPartition, partitionReplaceChapters);
+
+  const clean = auditOnlineChapters([
+    { volIdx: 1, idx: 1, title: '第1章 起', itemId: 'i1' },
+    { volIdx: 1, idx: 2, title: '第2章 承', itemId: 'i2' },
+    { volIdx: 2, idx: 10001, title: '第3章 转', itemId: 'i3' },
+  ]);
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.missing, []);
+  assert.deepEqual(clean.outOfOrder, []);
+
+  // 模拟《胖橘猫》场景：缺第 4 章 + 第 6 章排在第 5 章前 + 第 2 章重复
+  const broken = auditOnlineChapters([
+    { volIdx: 1, idx: 1, title: '第1章 a', itemId: 'a1' },
+    { volIdx: 1, idx: 2, title: '第2章 b', itemId: 'a2' },
+    { volIdx: 1, idx: 3, title: '第2章 b2', itemId: 'a2b' },
+    { volIdx: 1, idx: 4, title: '第3章 c', itemId: 'a3' },
+    { volIdx: 1, idx: 5, title: '第6章 f', itemId: 'a6' },
+    { volIdx: 1, idx: 6, title: '第5章 e', itemId: 'a5' },
+  ]);
+  assert.equal(broken.ok, false);
+  assert.deepEqual(broken.missing, [4]);
+  assert.equal(broken.duplicates.length, 1);
+  assert.equal(broken.duplicates[0].num, 2);
+  assert.equal(broken.outOfOrder.length, 1);
+  assert.equal(broken.outOfOrder[0].prevNum, 6);
+  assert.equal(broken.outOfOrder[0].num, 5);
+});
+
+test('validateSequentialChapters：线上存在遗漏/乱序或目标替换区间缺首缺尾时一律硬拦截', () => {
+  const onlineGapAudit = auditOnlineChapters([
+    { volIdx: 1, idx: 1, title: '第1章 a', itemId: 'i1' },
+    { volIdx: 1, idx: 2, title: '第3章 c', itemId: 'i3' },
+  ]);
+  const rBlocked = validateSequentialChapters([mkCh(4)], { onlineMax: 3, onlineAudit: onlineGapAudit });
+  assert.equal(rBlocked.ok, false);
+  assert.equal(rBlocked.code, 'online_gap');
+  assert.match(rBlocked.reason, /第 2 章/);
+
+  // 替换区间 [88..91] 若缺首章 88 或缺末章 91 必须拦下
+  const rStartMiss = validateSequentialChapters([mkCh(89), mkCh(90), mkCh(91)], { expectedFrom: 88, expectedTo: 91 });
+  assert.equal(rStartMiss.ok, false);
+  assert.equal(rStartMiss.code, 'range_start_missing');
+
+  const rEndMiss = validateSequentialChapters([mkCh(88), mkCh(89), mkCh(90)], { expectedFrom: 88, expectedTo: 91 });
+  assert.equal(rEndMiss.ok, false);
+  assert.equal(rEndMiss.code, 'range_end_missing');
+});
+
+test('partitionReplaceChapters：替换区间遇线上丢失章节拆出补发并附带调序提醒', () => {
+  const chs = [mkCh(87), mkCh(88), mkCh(89), mkCh(90)];
+  const onlineMap = {
+    87: { itemId: 'id87' },
+    90: { itemId: 'id90' },
+  };
+  const part = partitionReplaceChapters(chs, onlineMap, { onlineMax: 600 });
+  assert.deepEqual(part.toEdit.map(c => c.num), [87, 90]);
+  assert.equal(part.toEdit[0].itemId, 'id87');
+  assert.equal(part.toEdit[1].itemId, 'id90');
+  assert.deepEqual(part.toFill.map(c => c.num), [88, 89]);
+  assert.equal(part.toFill[0].mode, 'new');
+  assert.equal(part.toFill[0].isMissingFill, true);
+  assert.equal(part.needsReorderWarning, true);
+  assert.deepEqual(part.reorderNums, [88, 89]);
+});
+
+test('FanqiePublisher.editLoop：替换遇线上丢失章直接补发而非跳过；补发失败则原地暂停', async () => {
+  const fakeClient = { sleep: async () => {}, evaluate: async () => 1 };
+  const pub = new FanqiePublisher(fakeClient);
+  pub.onLog = () => {};
+  const edited = [];
+  const filled = [];
+
+  pub.editChapter = async (ch, num) => {
+    if (num === 88) return { success: false, notFound: true, message: '未找到第 88 章' };
+    edited.push(num);
+    return { success: true };
+  };
+  pub.fillMissingChapter = async (ch, num) => {
+    filled.push(num);
+    return { success: true };
+  };
+
+  pub.setChapters([mkCh(87, { mode: 'edit' }), mkCh(88, { mode: 'edit' }), mkCh(89, { mode: 'edit' })]);
+  await pub.start({ bookId: 'B1', editMode: true, onlineMax: 600, intervalSeconds: 0 });
+
+  assert.equal(pub.status, 'completed');
+  assert.deepEqual(edited, [87, 89]);
+  assert.deepEqual(filled, [88], '第 88 章线上丢失时必须直接调用 fillMissingChapter 补发');
+  assert.deepEqual(pub.filledMissing, [88]);
+  assert.deepEqual(pub.skipped || [], [], '默认替换模式绝不允许跳过丢失章节');
+
+  // 补发失败时必须原地硬停，绝不能跳过
+  const pub2 = new FanqiePublisher(fakeClient);
+  pub2.onLog = () => {};
+  const edited2 = [];
+  pub2.editChapter = async (ch, num) => {
+    if (num === 88) return { success: false, notFound: true, message: '未找到第 88 章' };
+    edited2.push(num);
+    return { success: true };
+  };
+  pub2.fillMissingChapter = async () => ({ success: false, message: '模拟补发失败' });
+  pub2.setChapters([mkCh(87, { mode: 'edit' }), mkCh(88, { mode: 'edit' }), mkCh(89, { mode: 'edit' })]);
+  await pub2.start({ bookId: 'B1', editMode: true, onlineMax: 600, intervalSeconds: 0 });
+
+  assert.equal(pub2.status, 'paused');
+  assert.equal(pub2.interruptReason, 'fill_missing_failed');
+  assert.deepEqual(edited2, [87], '第 88 章补发失败后必须停住，不许跳过继续发 89');
 });
