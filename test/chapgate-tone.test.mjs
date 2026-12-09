@@ -68,3 +68,17 @@ test('scanToneGate passes crisp Wu Song live-voice prose and integrates in gateC
   assert.equal(gated.ok, true);
   assert.equal(gated.tone.enabled, true);
 });
+
+test('scanToneGate catches diary/chronicle timestamps when maxDiaryStamps=0', () => {
+  const diary = [
+    '九月二十八日清晨，秋高气爽，草叶上凝着白霜。',
+    '武松提着刀走出院门。',
+    '子时正刻。',
+    '暗巷里响起三声竹梆子。',
+    '次日一早，人群挤满街口。',
+  ].join('\n');
+  const res = scanToneGate(diary, { ...CFG, maxDiaryStamps: 0 });
+  assert.equal(res.ok, false);
+  assert.equal(res.diaryHits.length, 3);
+  assert.ok(res.problems.some(p => p.includes('编年体日记')));
+});

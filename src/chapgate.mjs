@@ -628,17 +628,40 @@ export function scanFanqieRedlines(text, {
     problems.push(`章末疑似半句截断（结尾字符为「${lastLine.slice(-2)}」，番茄排版规范禁止强行乱分章）`);
   }
 
-  // 8) 章尾无意义上帝视角哲理升华（典型 AI 假大空收尾）
-  const tail = t.slice(-260);
+  // 8) 章尾无意义上帝视角哲理升华与预告片/预言话术（V2.6 硬闸）
+  const tailLines = lines.slice(-4).join('\n');
+  const tail = tailLines.length >= 260 ? tailLines : t.slice(-260);
   const moralHit = tail.match(/强者之路注定|或许这就是命运的磨砺|在这个弱肉强食的世界[，,]力量才是唯一的真理|成长[则就]意味着必须舍弃|命运的齿轮[悄然开始]*转动/);
   if (moralHit) {
     problems.push(`章尾出现无意义哲理升华（「${moralHit[0]}」，请改用具体动作或悬念钩子收束）`);
+  }
+  const propheticTail = tailLines.match(/(?:这出|今天这出|今晚这出|明天这出|明晚这出|今日这出|明日这出)?(?:大戏|好戏|重头戏)(?:[^。！？\n]{0,16}(?:才刚|刚要|才要|开场|开锣|开演|盯着|要看|上场))|还有一?场(?:大戏|好戏|硬仗|风波|厮杀)|才刚(?:刚)?要?开场|盯着台上[^。！？\n]{0,16}盯着台下|隐隐觉得[^。！？\n]{0,36}(?:不省心|不太平|不对劲|要出事|难熬|睡不安稳)|怕是要闹(?:大动静|出大事)|藏不了几个时辰|即将迎来[^。！？\n]{0,12}(?:血浪|风暴|巨变|腥风血雨)/);
+  if (propheticTail) {
+    problems.push(`章尾出现预言/预告片报幕腔（「${propheticTail[0]}」，禁止角色或旁白提前剧透「大戏开场/今晚不省心」，请改用具象动作、实景异常或短促实务指令收尾）`);
+  }
+  const propheticNarr = t.match(/谁也(?:没|未曾|想不|料不)[到料](?:[^。！？\n]{0,28}(?:风暴|大局|暗潮|杀机|变故|惊变))|正有一(?:盏|把|张|股)[^。！？\n]{0,24}(?:等着入夜|等着他|悄然逼近)/);
+  if (propheticNarr) {
+    problems.push(`正文出现上帝视角预言剧透（「${propheticNarr[0]}」，请严格守住角色信息边界）`);
   }
 
   // 9) 假精确比喻（如「弧度为2mm的微笑」等典型 AI 怪异精确度）
   const fakePrecision = t.match(/弧度[为有约]?\d+(?:\.\d+)?\s*(?:mm|毫米|度)的(?:微)?笑/);
   if (fakePrecision) {
     problems.push(`描写用力过猛/假精确比喻（「${fakePrecision[0]}」，请换用自然具体神态）`);
+  }
+
+  // 10) V2.7 抗外部 AI 检测器三项实测硬闸（舞台提示腔 / 三连定语点名 / 夹心饼干对话过密）
+  const stageCliches = t.match(/声音稳得像|嗓音瞬间冷|眉头一拧|眼里透着几分|嘴角浮起|眼里精光|眼神锐利|眼神微冷|话音未落|屋里一时静得|天边刚泛起|眸光一沉|声音冷得像|冷笑一声|脸色刷地|目光如电|声音冷硬|语速干脆利落|语调冷硬|神色肃然|满脸不解|嘴角扯出一|眼中闪过|眸中掠过|脊梁骨瞬间凉|寒意顺着脊梁|倒吸一口冷气|神色一凛|眼底掠过/g) || [];
+  if (stageCliches.length >= 2) {
+    problems.push(`V2.7 大模型舞台提示腔过密（${stageCliches.length} 处：${[...new Set(stageCliches)].slice(0, 4).join('/')}，请改用生活动作或省去舞台说明）`);
+  }
+  const rollcallHits = t.match(/的[\u4e00-\u9fff]{2,5}、[^。！？\n]{2,20}的[\u4e00-\u9fff]{2,5}(?:、|，?以及|和)[^。！？\n]{2,20}的[\u4e00-\u9fff]{2,5}/g) || [];
+  if (rollcallHits.length > 0) {
+    problems.push(`V2.7 出现三连定语点名排比（${rollcallHits.length} 处，极易触发 AI 检测器标红，请拆成不对称视角描写）`);
+  }
+  const sandwichDlg = t.match(/“[^”\n]{1,40}”[^“”\n]{3,35}“[^”\n]+”/g) || [];
+  if (sandwichDlg.length > 3) {
+    notes.push(`V2.7 夹心饼干对话偏多（${sandwichDlg.length} 处，建议压至 ≤2 处，多用自然整句或间插转述）`);
   }
 
   return {
@@ -667,9 +690,13 @@ export const DEFAULT_GUOU_CLICHES = [
   '防风羊角灯', '拉开帷幕', '谁也未曾料到',
 ];
 
+// 编年体日记腔/天气预报式章首与段首时间戳（严禁「X月X日/九月中旬/次日清晨/是夜二更/子时正刻/转眼步入X月」起手）
+const DIARY_OPEN_RE = /^(?:[正二三四五六七八九十冬腊]月(?:初[一二三四五六七八九十]|十[一二三四五六七八九]|廿[一二三四五六七八九]|二十[一二三四五六七八九]?|三十|[上中下]旬)|(?:转眼|不知不觉|一晃|弹指)(?:便|就|已)?(?:步入|到了|过了|又是)?[正二三四五六七八九十冬腊]月|[子丑寅卯辰巳午未申酉戌亥]时(?:正|初|[一二三四]刻|末|刚过|过半)?|(?:是夜|次日|翌日|当夜|次晨|入夜刚过|雨下到[一二三四五]更|午后天色|午后的日头|秋晨的|晨雾还没|细雨下到|一场夜风|夜色深得|盛夏刚过|天彻底黑透))/;
+const DIARY_PARA_RE = /^(?:[正二三四五六七八九十冬腊]月(?:初[一二三四五六七八九十]|十[一二三四五六七八九]|廿[一二三四五六七八九]|二十[一二三四五六七八九]?|三十|[上中下]旬)(?:[日晨夜早晚午]|清晨|一早|午后|傍晚|深夜|入夜|五更|[子丑寅卯辰巳午未申酉戌亥]时|，|。)|[子丑寅卯辰巳午未申酉戌亥]时(?:正|初|[一二三四]刻|末|刚过|已过)|(?:是夜|次日|翌日|当夜|次晨)(?:清晨|一早|午后|傍晚|天刚蒙蒙亮|天亮|天光|二更|三更|四更|五更|，)|(?:转眼|不知不觉|一晃)(?:便|就|已)?(?:步入|到了)[正二三四五六七八九十冬腊]月)/;
+
 export function scanToneGate(text, cfg = null) {
   if (!cfg || typeof cfg !== 'object') {
-    return { enabled: false, ok: true, problems: [], long65Count: 0, maxSentHz: 0, avgParaHz: 0, shortParaPct: 0, avgSentHz: 0, bangs: 0, dashes: 0, guOuHits: [] };
+    return { enabled: false, ok: true, problems: [], long65Count: 0, maxSentHz: 0, avgParaHz: 0, shortParaPct: 0, avgSentHz: 0, bangs: 0, dashes: 0, guOuHits: [], diaryHits: [] };
   }
   const t = String(text || '').replace(/\r\n/g, '\n');
   const paras = t.split('\n').map(s => s.trim()).filter(Boolean);
@@ -727,6 +754,19 @@ export function scanToneGate(text, cfg = null) {
     problems.push(`古偶/播音腔套词 ${guOuHits.length} 处（上限 ${cfg.maxGuOuCliches}：${uniq}）`);
   }
 
+  const diaryHits = [];
+  if (paras.length && DIARY_OPEN_RE.test(paras[0])) {
+    diaryHits.push(`L1:${paras[0].slice(0, 14)}`);
+  }
+  for (let pi = 1; pi < paras.length; pi++) {
+    if (DIARY_PARA_RE.test(paras[pi])) {
+      diaryHits.push(`P${pi + 1}:${paras[pi].slice(0, 14)}`);
+    }
+  }
+  if (cfg.maxDiaryStamps != null && diaryHits.length > cfg.maxDiaryStamps) {
+    problems.push(`编年体日记/天气报时开篇 ${diaryHits.length} 处（上限 ${cfg.maxDiaryStamps}：${diaryHits.slice(0, 4).join('、')}）`);
+  }
+
   return {
     enabled: true,
     ok: problems.length === 0,
@@ -740,6 +780,7 @@ export function scanToneGate(text, cfg = null) {
     doubleBangs,
     dashes,
     guOuHits,
+    diaryHits,
   };
 }
 

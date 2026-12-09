@@ -18,6 +18,7 @@ import { deslopRange } from './deslop.mjs';
 import { pacingGate } from './pacing.mjs';
 import { snapshotGate } from './ledgersnap.mjs';
 import { chapGateBatch } from './chapgate.mjs';
+import { batchDiversityGate } from './batchgate.mjs';
 
 // 🎨 文风回正（写完一批立刻跑，**在节奏闸判它之前**）。
 //
@@ -218,6 +219,15 @@ export function batchGateInstruction(book, { slug, from = 0, to = 0, cfg = {}, o
         { force: cfg?.chapgate?.force === true });
       if (g?.instruction) instrs.push(g.instruction);
     } catch (e) { onLog({ level: 'warn', source: 'chapgate', msg: '文风与逻辑闸异常（不阻断）：' + (e.message || e) }); }
+  }
+
+  // 🧩 批次多样性与跨章接缝闸（batchgate，2026-12-08 V2 进化）：
+  // 抓单章闸看不见的跨章结构病——天气/景物开篇扎堆、章尾模具、高频动作口癖膨胀、跨章接缝复述上章结尾。
+  if (cfg?.batchgate?.enabled !== false) {
+    try {
+      const g = batchDiversityGate(book.dir, from > 0 ? from : 1, to, (e) => onLog({ ...e, source: 'batchgate' }));
+      if (g?.instruction) instrs.push(g.instruction);
+    } catch (e) { onLog({ level: 'warn', source: 'batchgate', msg: '批次多样性闸异常（不阻断）：' + (e.message || e) }); }
   }
 
   if (!instrs.length) { nudges.delete(key); return null; }
