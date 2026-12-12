@@ -274,7 +274,7 @@ fn main() {
         None => return,
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![pick_folder])
         .setup(|app| {
@@ -326,6 +326,17 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running StoryAlter");
+        .build(tauri::generate_context!())
+        .expect("error while building StoryAlter");
+    // macOS 上 Cmd+Q 直接走 App 级退出，不触发窗口 Destroyed，引擎会变成遗留的孤儿进程
+    // （占着 8799 继续跑旧代码）。所以退出事件里也要收一次尸。
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(sc) = handle.try_state::<Sidecar>() {
+                if let Some(mut c) = sc.0.lock().unwrap().take() {
+                    let _ = c.kill();
+                }
+            }
+        }
+    });
 }
