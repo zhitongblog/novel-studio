@@ -139,7 +139,7 @@ function assertCliModel(m, id) {
   const kindName = m.kind === 'api' ? '直连接口的 API 模型' : m.kind === 'web' ? '驱动网页版的模型' : '该模型';
   throw new Error(
     `「${m.name}」是${kindName}，这个功能用不了它。`
-    + `\n它需要能在终端窗口里跑起来的 CLI 模型（codex / claude / gemini / qwen / trae）——`
+    + `\n它需要能在终端窗口里跑起来的 CLI 模型（codex / claude / gemini / qwen / qoder / trae）——`
     + `本功能靠开窗口、启动 agent、注入指令来工作，而 ${m.name} 没有可执行文件。`
     + `\n\n怎么办：`
     + `\n· 想用${kindName}写正文：回写作台选它，点「开始写作」走的是对的那条路（直接调接口、引擎自己落盘）。`

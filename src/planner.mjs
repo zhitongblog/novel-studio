@@ -13,7 +13,7 @@ import { suggestVolumesForWords } from './books.mjs';
 // runModelOnce 能非交互驱动的本地 CLI。trae 用法不同(run 子命令)，不在此列。
 // agy 1.3+ 的 print 模式(-p)已支持静默复用登录态（Print mode: silent auth succeeded）及非 TTY 管道输出，
 // 可直接参与立项/书名/简介/文风等一次性元任务。
-const CLI_GEN_PREF = ['agy', 'codex', 'gemini', 'qwen', 'claude'];
+const CLI_GEN_PREF = ['agy', 'codex', 'gemini', 'qwen', 'qoder', 'claude'];
 
 // 把「用于文本生成的模型」解析成一个真正能本地 spawn 的 CLI：
 // 网页版模型(kind:'web')/无 bin 的模型不能 spawn（会 "file argument must be string, received undefined"）——
@@ -145,7 +145,11 @@ export function wantProxy(id, cfg) {
 }
 function applyProxy(env, on, cfg) {
   const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
-  if (on) { const px = proxyUrl(cfg); if (px) for (const k of keys) env[k] = px; }
+  // 开了代理但没配可用地址（unterm 代理已关）时也必须【显式删除】，不能"不设置"：
+  // 父进程环境里可能带着遗留系统代理（macOS launchd 常留 127.0.0.1:7897），
+  // 不删等于继续走它，无头调用会撞上死代理 —— qoder 就是这样 ECONNREFUSED 崩掉的。
+  const px = on ? proxyUrl(cfg) : '';
+  if (px) for (const k of keys) env[k] = px;
   else for (const k of keys) delete env[k];
   return env;
 }
@@ -175,7 +179,7 @@ export function headlessCwd() {
 //
 // 铁律：【prompt 进了 argv 就绝不能开 shell】。shell:true 下 Node 只是把 argv 拼成一条命令行、
 // 不做任何转义，整段中文提示词会被空格切碎——agy 于是回一句 `unexpected argument "3".` 就退出。
-// shell 的唯一用途是让 Windows 解析 npm 的 .cmd shim（codex/gemini/qwen 那种没扩展名的壳），
+// shell 的唯一用途是让 Windows 解析 npm 的 .cmd shim（codex/gemini/qwen/qoder 那种没扩展名的壳），
 // 所以只有【prompt 走 stdin】且【bin 不是真 .exe】时才需要它。
 export function planCliInvocation(useId, prompt, bin, cfg) {
   let args;
@@ -194,6 +198,10 @@ export function planCliInvocation(useId, prompt, bin, cfg) {
     // 然后一个字都不产出，报错原文：「a tool required the "command" permission that headless mode
     // cannot prompt for, so it was auto-denied」。作者那边看到的就是"本批无产出，停止"。
     // 元任务（起书名/简介）本来也不用工具，带上这个开关无害；而写正文那条必须要有。
+    args = ['-p', '--dangerously-skip-permissions'];
+  } else if (useId === 'qoder') {
+    // 国际版 qoder / qodercli 与国内版 qodercn 都认 --dangerously-skip-permissions；
+    // --yolo 只是国际版的别名，国内版 help 里没有，所以 qoder 不用 --yolo。
     args = ['-p', '--dangerously-skip-permissions'];
   } else args = ['-p', '--yolo']; // gemini / qwen：-y/--yolo 自动批准工具调用，同理
   const useShell = viaStdin && !/\.exe$/i.test(String(bin || ''));
@@ -230,7 +238,7 @@ export function runModelOnce(model, prompt, cfg, timeoutMs = 120000) {
   const useId = resolveGenModel(model);
   if (!useId) {
     throw new Error('没有可用于「立项 / 书名 / 简介」等生成的本地 CLI 模型。网页版模型只能写正文、不能跑这些元任务——'
-      + '请先装一个 CLI（如 qwen / gemini / codex / agy），或在上一步用「✍️ 我自己起名（跳过 AI 建议）」直接立项。');
+      + '请先装一个 CLI（如 qwen / qoder / gemini / codex / agy），或在上一步用「✍️ 我自己起名（跳过 AI 建议）」直接立项。');
   }
   const m = getModel(useId);
   const bin = resolveBin(useId);

@@ -17,7 +17,7 @@ import { listBooksWithStats, createBook, getBook, importBook, setBookStyle, dele
 import { STYLES } from './styles.mjs';
 import { recommendStyle, recommendCategory, recommendFanqieTags } from './planner.mjs';
 import { detectAll, detectModel, detectModelAuth, detectAllWithAuth, getModel, canRunHeadless } from './models.mjs';
-import { startCliLoginSession, pollCliLoginSession, sendCliLoginInput, closeCliLoginSession } from './authguide.mjs';
+import { startCliLoginSession, startCliInstallSession, pollCliLoginSession, sendCliLoginInput, closeCliLoginSession } from './authguide.mjs';
 import { listInstances, instanceIds, findUntermExe, findUntermCli, findUntermCore, isUntermEmbedded, ensureUntermReady, launchUntermApp, untermVersion, readProxyConfig, proxyUrlFrom, killBookAgents } from './unterm.mjs';
 import { detectUnzoo, launchUnzooApp, findUnzooApp, unzooBase } from './unzoo.mjs';
 import { getSession, removeSession, pruneSessionsByPanes } from './sessions.mjs';
@@ -2678,6 +2678,12 @@ async function api(p, req, res, u) {
     if (p === '/api/auth/start') {
       try {
         const r = await startCliLoginSession(String(body.model || ''), cfg);
+        return json(res, 200, r);
+      } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/auth/install') {
+      try {
+        const r = await startCliInstallSession(String(body.model || ''), cfg);
         return json(res, 200, r);
       } catch (e) { return json(res, 400, { error: e.message }); }
     }

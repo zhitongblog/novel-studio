@@ -6,7 +6,7 @@
 //   - 两个动作：① 出主意/分段搭大纲（brainstorm，不落盘）；② 按作者本章要求写这一章（落盘）。
 //   - 【必须用强模型 CLI：claude / codex】（也允许 gemini/qwen CLI）——弱模型跟不住作者的具体指令、会跑偏。
 //
-// 实现：每个动作 = 一次 headless CLI 调用（claude -p / codex exec / gemini -p / qwen -p），
+// 实现：每个动作 = 一次 headless CLI 调用（claude -p / codex exec / gemini -p / qwen -p / qoder -p），
 // 输入=作者指令(+可选上一章结尾)，输出=文本；写章时解析 <<<CHAPTER…>>> 落盘。无窗口、无会话、无堆积。
 
 import os from 'node:os';
@@ -39,7 +39,7 @@ import { getSession, removeSession } from './sessions.mjs';
 import { closeWindow } from './unterm.mjs';
 
 // 允许用于共创的模型：能忠实跟住作者具体指令、会写好文的强 CLI。排除弱/网页/API 免费模型。
-export const COWRITE_MODELS = ['agy', 'claude', 'codex', 'gemini', 'qwen'];
+export const COWRITE_MODELS = ['agy', 'claude', 'codex', 'gemini', 'qwen', 'qoder'];
 
 // 共创的两类活，对模型的要求完全不同：
 //   · 出主意 / 无头写一章 —— 只要「喂 prompt、拿文本」，任何能对话的模型都行（含 API/本地）；
@@ -63,7 +63,7 @@ function cwTimeout(model, kind) {
   // 沿用 CLI 那套超时会误杀，直接给足——反正 API 路径由 chatComplete 自己的超时兜底。
   const m = getModel(model);
   if (m && m.kind === 'api') return kind === 'idea' ? 600000 : 1800000;
-  const slow = (model === 'claude' || model === 'gemini');
+  const slow = (model === 'claude' || model === 'gemini' || model === 'qoder');
   if (kind === 'idea') return slow ? 300000 : 180000;        // 出主意：claude 5min / codex 3min
   return slow ? 900000 : 480000;                              // 写整章：claude 15min / codex 8min
 }

@@ -98,6 +98,7 @@ test('每个模型都必须自带免审批开关——无头模式弹不出审�
     agy: '--dangerously-skip-permissions',
     gemini: '--yolo',
     qwen: '--yolo',
+    qoder: '--dangerously-skip-permissions',
     codex: '--dangerously-bypass-approvals-and-sandbox',
   };
   for (const [id, flag] of Object.entries(FLAGS)) {

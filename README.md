@@ -10,7 +10,7 @@
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](desktop/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](#)
 
-把 **Unterm** + **Codex / Claude Code / Gemini CLI** 编排起来，自动进行**多本长篇网文写作**，并在写作过程中**自动监控、自动应答**——AI 一发问就自动继续或采纳推荐项，无需盯着窗口。
+把 **Unterm** + **Codex / Claude Code / Gemini CLI / Qwen Code / Qoder CLI** 编排起来，自动进行**多本长篇网文写作**，并在写作过程中**自动监控、自动应答**——AI 一发问就自动继续或采纳推荐项，无需盯着窗口。
 
 > **三种界面，同一引擎**：
 > - 🖥️ **桌面应用（Tauri 原生窗口）** — 推荐，`desktop/`，书架/写作工作台/实时镜像/用量都在图形界面里
@@ -19,7 +19,7 @@
 >
 > 桌面应用 = Tauri 原生外壳 + 网页前端(`ui/`) + Node 引擎(`novel serve`)。Tauri 启动时自动拉起引擎，零额外配置。
 
-写作规范直接复用 codex 的 [`longform-webnovel-writer`](file://~/.codex/skills/longform-webnovel-writer) skill（设定圣经 / 分卷大纲 / 章节 .txt / 批次自检 / 反 AI 味标准），并落成每本书目录里的 `AGENTS.md` · `CLAUDE.md` · `GEMINI.md`，确保**换模型不换文风**。
+写作规范直接复用 codex 的 [`longform-webnovel-writer`](file://~/.codex/skills/longform-webnovel-writer) skill（设定圣经 / 分卷大纲 / 章节 .txt / 批次自检 / 反 AI 味标准），并落成每本书目录里的 `AGENTS.md` · `CLAUDE.md` · `GEMINI.md` · `QWEN.md`，确保**换模型不换文风**。
 
 ## 核心理念
 
@@ -51,7 +51,11 @@
 ## 是否需要 token / API Key？—— 不需要
 
 Novel Studio 本身**零密钥**：它读取 Unterm 实例本地自动生成的 auth_token（自动，无需你提供），
-写作额度消耗在 **codex/claude/gemini 各自的登录**上（与本软件无关）。装上即用。
+写作额度消耗在 **各家 CLI 各自的登录**上（与本软件无关）。装上即用。
+
+> 支持的本地 CLI：Codex、Claude Code、Gemini CLI、Qwen Code、**Qoder CLI**（国际版 `qoder` / `qodercli`；国内版 `qodercn` / `qoderclicn`）、Antigravity（agy）、Trae；另有网页版与 API / 本地模型。
+> Qoder 安装——国内版：`curl -fsSL https://qoder.cn/install | bash`（Windows：`irm https://qoder.cn/install.ps1 | iex`）；国际版：`curl -fsSL https://qoder.com/install | bash`（或 `npm install -g @qoder-ai/qodercli`）。
+> 首次运行后在界面输入 `/login` 登录，或设 PAT（国内版 `QODERCN_PERSONAL_ACCESS_TOKEN`，国际版 `QODER_PERSONAL_ACCESS_TOKEN`）。桌面端检测到模型未安装时，可直接在引导弹窗点「📦 一键安装」，在内置终端执行官方安装脚本。
 
 ## 🖥️ 本地模型（免费 · 离线 · 稿子不出本机）
 
@@ -123,7 +127,7 @@ novel models          # 模型可用性
 novel local           # 本地模型体检 + 按显卡的选型建议（该装哪个、装多大）
 novel local import --file x.gguf   # ollama pull 拉不动时：手动下的 GGUF 一键导入
 
-# 新建一本书（手动：生成 bible/index/outline + 三模型上下文 + profile）
+# 新建一本书（手动：生成 bible/index/outline + 各家上下文 + profile）
 novel book new --title "灯下记" --genre "民国国术·以武正道" --words 200万 --batch 5
 # 桌面 GUI 里还有「AI 立项」：只填题材+目标字数 → AI 起 3 个书名你选 → 自动搭设定圣经+全卷大纲+台账并开写
 
@@ -173,7 +177,7 @@ novel mcp             # 作为 MCP server 运行（见 mcp.json）
   outlines/卷01分章大纲.md
   chapters/卷01/001章名.txt  仅正文
   reviews/001-005内容自检.md
-  AGENTS.md / CLAUDE.md / GEMINI.md   写作规范（codex skill 落地，三模型通用）
+  AGENTS.md / CLAUDE.md / GEMINI.md / QWEN.md   写作规范（codex skill 落地，各家通用）
   .studio/
     alter_persona.json      专属写作分身（Soul 灵魂 / Brain 大脑 / Body 躯体 / Experience 经验）
     canonical_state.json    五层事实库（book_contract / world / character_runtime / narrative / timeline）
@@ -209,7 +213,7 @@ novel simulate --book "书名" --chapters 5                # 基于当前台账�
 | 键 | 说明 |
 |---|---|
 | `workspace` | 书库根目录 |
-| `defaultModel` | `codex` / `claude` / `gemini` |
+| `defaultModel` | `codex` / `claude` / `gemini` / `qwen` / `qoder` / `agy` / `trae` |
 | `enableProxy` / `proxyNode` | 启动实例时是否开代理、用哪个 unterm 代理节点（`auto`=跟随 proxy.json）|
 | `autopilot.enabled` | 是否自动监控应答 |
 | `autopilot.maxAutoContinue` | 自动"继续"次数上限（防失控）|

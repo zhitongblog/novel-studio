@@ -1,5 +1,5 @@
 // 将 codex 的 longform-webnovel-writer 写作 skill 落成"每本书"的 agent 上下文文件。
-// 各模型分别读取不同文件：codex/gemini 读 AGENTS.md，claude 读 CLAUDE.md，gemini 读 GEMINI.md，qwen 读 QWEN.md。
+// 各模型分别读取不同文件：codex/gemini/qoder 读 AGENTS.md，claude 读 CLAUDE.md，gemini 读 GEMINI.md，qwen 读 QWEN.md。
 // 内容是同一套标准，确保换模型不换文风与流程。
 
 import fs from 'node:fs';
@@ -556,7 +556,7 @@ ${fanqieRulesPromptSection()}
 export function contextFiles(book) {
   const body = skillBody(book);
   return {
-    'AGENTS.md': body,   // codex / gemini
+    'AGENTS.md': body,   // codex / gemini / qoder（Qoder CLI 的项目规则就是 AGENTS.md）
     'CLAUDE.md': body,   // claude code
     'GEMINI.md': body,   // gemini（双保险）
     'QWEN.md': body,     // 通义 Qwen Code（gemini-cli 分支，默认读 QWEN.md）

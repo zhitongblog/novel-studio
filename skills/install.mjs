@@ -7,7 +7,7 @@
 //   node skills/install.mjs --skill unzoo-fanqie-publish
 //
 // 各家的技能目录约定不同，但格式是一样的：<目录>/<技能名>/SKILL.md（带 YAML frontmatter）。
-// 所以同一份技能能同时装给 Claude Code、Codex、Gemini CLI。
+// 所以同一份技能能同时装给 Claude Code、Codex、Gemini CLI、Qoder CLI。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +21,7 @@ const TARGETS = [
   { id: 'claude', name: 'Claude Code', dir: path.join(HOME, '.claude', 'skills') },
   { id: 'codex', name: 'Codex', dir: path.join(HOME, '.codex', 'skills') },
   { id: 'gemini', name: 'Gemini CLI', dir: path.join(HOME, '.gemini', 'skills') },
+  { id: 'qoder', name: 'Qoder CLI', dir: path.join(HOME, '.qoder', 'skills') },
 ];
 
 const argv = process.argv.slice(2);

@@ -2,7 +2,7 @@
 
 可移植的技能包，用来把这个项目里已经跑通的能力交给别的 AI。
 
-每个技能是一个目录，里面一个 `SKILL.md`（带 YAML frontmatter：`name` + `description`）加可选的 `references/`。这个格式 Claude Code、Codex、Gemini CLI 都认，所以一份内容装到哪家都能用。
+每个技能是一个目录，里面一个 `SKILL.md`（带 YAML frontmatter：`name` + `description`）加可选的 `references/`。这个格式 Claude Code、Codex、Gemini CLI、Qoder CLI 都认，所以一份内容装到哪家都能用。
 
 ## 安装
 
@@ -11,7 +11,7 @@
 ```bash
 node skills/install.mjs --list     # 先看会装到哪儿，不动手
 node skills/install.mjs            # 装到所有检测到的 AI
-node skills/install.mjs claude     # 只装某一家：claude / codex / gemini
+node skills/install.mjs claude     # 只装某一家：claude / codex / gemini / qoder
 node skills/install.mjs --skill unzoo-fanqie-publish
 ```
 
@@ -30,6 +30,7 @@ node install.mjs
 | Claude Code | `~/.claude/skills/<技能名>/` |
 | Codex | `~/.codex/skills/<技能名>/` |
 | Gemini CLI | `~/.gemini/skills/<技能名>/` |
+| Qoder CLI | `~/.qoder/skills/<技能名>/` |
 
 ## 现有技能
 

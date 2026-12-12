@@ -1,4 +1,4 @@
-// 模型 CLI 支持：codex / claude / gemini / qwen / trae / agy 的检测、启动命令、初始指令注入方式
+// 模型 CLI 支持：codex / claude / gemini / qwen / qoder / trae / agy 的检测、启动命令、初始指令注入方式
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -92,6 +92,34 @@ export const MODELS = {
     seedArgs: (instruction, _cfg) => ['-i', instruction],
     note: '阿里通义 Qwen Code（gemini-cli 分支）。首次跑 `qwen` 选 Qwen OAuth 登录即得每日免费额度（约 2000 次/日）。'
       + '读本书目录 QWEN.md / GEMINI.md / AGENTS.md 作为写作规范。',
+  },
+  qoder: {
+    id: 'qoder',
+    name: 'Qoder CLI（阿里）',
+    bin: 'qoder',
+    // 命令名因渠道而异：国际版装出 qoder / qodercli（npm 包 @qoder-ai/qodercli）；
+    // 国内版（qoder.cn 安装脚本，npm 包 @qodercn-ai/qoderclicn）装出 qodercn / qoderclicn。全都认。
+    altBins: ['qodercli', 'qodercn', 'qoderclicn'],
+    untermAgentId: 'qoder',
+    // 实测 Qoder CLI（2026-12 文档）：
+    //   -i / --prompt-interactive "<指令>"   先执行初始指令，再进交互（编排走这条，与 gemini/qwen 的 -i 同形）
+    //   -p / --print                         非交互，prompt 可走 argv 或 stdin
+    //   --yolo / --dangerously-skip-permissions  等价于 --permission-mode bypass_permissions
+    // 默认加免审批开关，理由与 claude 那条完全相同（见 claude.seedArgs 的长注释）：
+    // autopilot 的职责本来就是无条件替作者点同意，不弹窗只是把"每次都点"变成"一次都不用点"。
+    // 要恢复弹窗设 config.qoderSkipPermissions=false。
+    seedArgs: (instruction, cfg) => {
+      const args = [];
+      if (!cfg || cfg.qoderSkipPermissions !== false) args.push('--dangerously-skip-permissions');
+      args.push('-i', instruction);
+      return args;
+    },
+    note: '读取本书目录 AGENTS.md 作为写作规范。交互带初始指令走 -i，无头走 -p。'
+      + '首次运行 qoder / qodercn 后在交互界面输入 /login 登录'
+      + '（或设 QODER_PERSONAL_ACCESS_TOKEN；国内版是 QODERCN_PERSONAL_ACCESS_TOKEN）。'
+      + '国内版用 qoder.cn 安装脚本（命令 qodercn），国际版用 qoder.com（命令 qoder / qodercli）。'
+      + '默认带 --dangerously-skip-permissions（不弹审批框）；要恢复弹窗设 qoderSkipPermissions=false。'
+      + 'Windows arm64 暂不支持。',
   },
   trae: {
     id: 'trae',
@@ -274,6 +302,25 @@ function fallbackBins(id) {
       '/opt/homebrew/bin/qwen',
       '/usr/local/bin/qwen',
     ],
+    // Qoder CLI：官方安装脚本默认落 ~/.local/bin（国际版 qoder / qodercli，国内版 qodercn / qoderclicn），
+    // npm 方式落在 npm 全局 bin，配置目录分别在 ~/.qoder 与 ~/.qoder-cn。
+    qoder: [
+      home && path.join(home, '.local', 'bin', 'qoder'),
+      home && path.join(home, '.local', 'bin', 'qodercli'),
+      home && path.join(home, '.local', 'bin', 'qodercn'),
+      home && path.join(home, '.local', 'bin', 'qoderclicn'),
+      home && path.join(home, '.npm-global', 'bin', 'qoder'),
+      home && path.join(home, '.npm-global', 'bin', 'qodercli'),
+      home && path.join(home, '.npm-global', 'bin', 'qodercn'),
+      home && path.join(home, '.qoder', 'bin', 'qoder'),
+      home && path.join(home, '.qoder-cn', 'bin', 'qodercn'),
+      '/opt/homebrew/bin/qoder',
+      '/usr/local/bin/qoder',
+      local && path.join(local, 'qoder', 'bin', 'qoder.exe'),
+      local && path.join(local, 'Programs', 'qoder', 'qoder.exe'),
+      local && path.join(local, 'Programs', 'qoder-cn', 'qodercn.exe'),
+      local && path.join(local, 'qoder-cn', 'bin', 'qodercn.exe'),
+    ],
   };
   return (map[id] || []).filter(Boolean);
 }
@@ -288,7 +335,8 @@ export function resolveBin(id) {
   // 只有【靠兜底路径找到】的才用绝对路径。where/which 能找到的一律仍用命令名——
   // npm 装的 shim（codex/gemini/qwen）在 Windows 上是无扩展名文件，靠 PATHEXT 才解析到 .cmd，
   // 直接拿 where 报的那个无扩展名路径去 spawn 反而跑不起来。
-  return d.viaFallback && d.path ? d.path : (getModel(id)?.bin || id);
+  // d.bin 是实际探测到的命令名：qoder 装成 qodercli 时要以 qodercli 去跑。
+  return d.viaFallback && d.path ? d.path : (d.bin || getModel(id)?.bin || id);
 }
 
 export function detectModel(id) {
@@ -304,11 +352,18 @@ export function detectModel(id) {
     return { id: m.id, name: m.name, kind: 'api', provider: m.provider, bin: null, available: true, path: '', note: m.note };
   }
   const isWin = process.platform === 'win32';
-  const probe = isWin
-    ? spawnSync('where', [m.bin], { encoding: 'utf8' })
-    : spawnSync('which', [m.bin], { encoding: 'utf8' });
-  let path = (probe.stdout || '').trim().split(/\r?\n/)[0] || '';
-  let available = probe.status === 0 && !!path;
+  const probeOne = (name) => isWin
+    ? spawnSync('where', [name], { encoding: 'utf8' })
+    : spawnSync('which', [name], { encoding: 'utf8' });
+  // 主命令名找不到时，再试 altBins（如 qodercli）。记下实际命中的命令名，spawn 时用它。
+  let path = '';
+  let binName = m.bin;
+  let available = false;
+  for (const name of [m.bin, ...(m.altBins || [])]) {
+    const probe = probeOne(name);
+    const p = (probe.stdout || '').trim().split(/\r?\n/)[0] || '';
+    if (probe.status === 0 && p) { path = p; binName = name; available = true; break; }
+  }
   // 【PATH 之外的兜底】有些 CLI 装完默认不改 PATH（agy 就是：装在
   // %LOCALAPPDATA%\agy\bin\agy.exe，要另跑一次 `agy install` 才进 PATH）。
   // 只靠 where/which 会把"装了但没配 PATH"报成"不可用"——用户明明装了却在界面上选不到，
@@ -319,7 +374,7 @@ export function detectModel(id) {
       try { if (fs.existsSync(p)) { path = p; available = true; viaFallback = true; break; } } catch {}
     }
   }
-  return { id: m.id, name: m.name, bin: m.bin, available, path, viaFallback, note: m.note, untermAgentId: m.untermAgentId };
+  return { id: m.id, name: m.name, bin: binName, available, path, viaFallback, note: m.note, untermAgentId: m.untermAgentId };
 }
 
 export function detectAll() {
@@ -461,6 +516,21 @@ const CLI_INSTALL_HINTS = {
     needsProxy: false,
     note: '首次运行 qwen 选择 Qwen OAuth 登录，即可领取每日免费额度。',
   },
+  qoder: {
+    // 国内版（Qoder CN）安装脚本装出 qodercn；国际版装出 qoder / qodercli。
+    // 上方按钮会直接在内置终端执行 installCmd，因此按当前平台给出可执行的命令。
+    installCmd: process.platform === 'win32'
+      ? 'irm https://qoder.cn/install.ps1 | iex'
+      : 'curl -fsSL https://qoder.cn/install | bash',
+    loginArgs: [],
+    loginCmd: 'qoder',
+    needsProxy: false,
+    note: '上方为国内版 Qoder CN 官方安装脚本（装出 qodercn 命令，npm 备用：npm install -g @qodercn-ai/qoderclicn）。'
+      + '国际版：curl -fsSL https://qoder.com/install | bash（装出 qodercli），'
+      + '或 npm install -g @qoder-ai/qodercli。'
+      + '首次运行后在交互界面输入 /login 完成登录；也可设 PAT：国内版 QODERCN_PERSONAL_ACCESS_TOKEN，国际版 QODER_PERSONAL_ACCESS_TOKEN。'
+      + '注意 Windows arm64 暂不支持。',
+  },
   trae: {
     installCmd: '请从 Trae 官网安装 Trae CLI',
     loginArgs: [],
@@ -582,6 +652,25 @@ export function detectModelAuth(id, detected = null, { checkCli = false } = {}) 
         loggedIn = true; method = 'qwen_oauth'; detail = '已检测到 Qwen 登录态';
       } else {
         detail = '未检测到 Qwen 登录凭据';
+      }
+    }
+  } else if (id === 'qoder') {
+    // 双渠道：国际版配置目录 ~/.qoder，国内版 ~/.qoder-cn（QODERCN_CONFIG_DIR 可改）。
+    // 浏览器登录（/login）后凭据落盘在 <配置目录>/.auth/user；PAT 也各认各的环境变量。
+    const cnPat = process.env.QODERCN_PERSONAL_ACCESS_TOKEN;
+    const intlPat = process.env.QODER_PERSONAL_ACCESS_TOKEN;
+    if (cnPat || intlPat) {
+      loggedIn = true; method = 'pat';
+      detail = cnPat ? '已配置 QODERCN_PERSONAL_ACCESS_TOKEN' : '已配置 QODER_PERSONAL_ACCESS_TOKEN';
+    } else if (home) {
+      const cnDir = process.env.QODERCN_CONFIG_DIR || path.join(home, '.qoder-cn');
+      const intlDir = path.join(home, '.qoder');
+      if (nonEmptyFile(path.join(cnDir, '.auth', 'user'), 20)) {
+        loggedIn = true; method = 'oauth'; detail = '已登录（Qoder CN）';
+      } else if (nonEmptyFile(path.join(intlDir, '.auth', 'user'), 20)) {
+        loggedIn = true; method = 'oauth'; detail = '已登录（Qoder）';
+      } else {
+        detail = '未检测到 Qoder 登录态';
       }
     }
   } else {

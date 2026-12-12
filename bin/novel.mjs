@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Novel Studio 入口：无参数 → TUI；有参数 → CLI / MCP
+import { readFileSync } from 'node:fs';
 import { runTui } from '../src/tui.mjs';
 import { runCli } from '../src/cli.mjs';
 import { runMcpServer } from '../src/mcpserver.mjs';
 import { runServer } from '../src/server.mjs';
 import { augmentUserPath } from '../src/paths.mjs';
+
+const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 // GUI（Finder 双击）启动时只继承 launchd 的最小 PATH，codex/claude/gemini 一个都探测不到。
 // 开工前先把用户登录 shell 的真实 PATH 并进来——必须在任何 which/spawn 之前。
@@ -25,7 +28,7 @@ if (!cmd || cmd === 'tui') {
 } else if (cmd === 'mcp' || cmd === 'mcp-stdio') {
   runMcpServer();
 } else if (cmd === '--version' || cmd === '-v') {
-  console.log('storyalter 2.0.0');
+  console.log(`storyalter ${PKG.version}`);
 } else if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
   printHelp();
 } else {
@@ -39,7 +42,7 @@ StoryAlter · AI 故事工作室 2.0  (Unterm × Codex/Claude/Gemini/Ollama)
 用法 (storyalter 或 novel 命令均可):
   novel                       启动交互式 TUI（默认）
   novel doctor                环境自检（Unterm / 模型 / 实例 / 代理）
-  novel models                查看 codex/claude/gemini 可用性
+  novel models                查看各家写作 CLI（codex/claude/gemini/qwen/qoder…）可用性
   novel book new --title 书名 [--genre .. --model codex --words .. --volumes .. --cpv .. --batch 5]
   novel book list             列出所有书
   novel write --book 书名 [--model codex] [--task "续写5章并自检"] [--until 9] [--dry]

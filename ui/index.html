@@ -1329,8 +1329,13 @@
       <div id="authGuideInfo" class="modal-hint"></div>
       <div id="authGuideProxyWarn" class="hidden" style="margin:8px 0;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);font-size:12px"></div>
       <div id="authInstallBox" class="hidden" style="margin:10px 0;padding:10px;border:1px solid var(--border,#2c2a3a);border-radius:8px">
-        <div style="font-size:12px;margin-bottom:6px">请先在本机终端安装该 CLI，安装后点击「🔄 重新检测」：</div>
-        <pre id="authInstallCmd" style="margin:0;padding:8px;border-radius:6px;background:rgba(0,0,0,.35);font-size:12px;overflow-x:auto"></pre>
+        <div style="font-size:12px;margin-bottom:6px">当前本机未安装该 CLI。可直接点「一键安装」在内置终端执行官方安装命令（输出实时显示在下方），或手动复制命令到终端执行：</div>
+        <pre id="authInstallCmd" style="margin:0;padding:8px;border-radius:6px;background:rgba(0,0,0,.35);font-size:12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all"></pre>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn primary" id="authInstallBtn">📦 一键安装（内置终端）</button>
+          <button class="btn tiny" id="authCopyCmdBtn">📋 复制命令</button>
+        </div>
+        <div id="authInstallNote" class="modal-hint" style="margin-top:6px;white-space:pre-wrap"></div>
       </div>
       <div class="btn-row" style="margin-top:8px">
         <button class="btn primary" id="authStartBtn">🔑 一键在内置终端登录</button>

@@ -817,7 +817,7 @@ function rvRange() {
 $('#btnReview').addEventListener('click', openReview);
 
 // ---------- 🤝 共创模式（你出主意 · AI 逐章）----------
-const CW_MODELS = ['agy', 'claude', 'codex', 'gemini', 'qwen'];   // 能开【可见窗口】的强 CLI（与 src/cowrite.mjs 对齐）
+const CW_MODELS = ['agy', 'claude', 'codex', 'gemini', 'qwen', 'qoder'];   // 能开【可见窗口】的强 CLI（与 src/cowrite.mjs 对齐）
 // 共创里两类活对模型要求不同：出主意/写一章只要能出文本（API 与本地模型都行），
 // 只有「连写 3–5 章」要开可见窗口、非 CLI 不可。所以下拉不能只列 CLI。
 const cwIsWindowModel = (id) => CW_MODELS.includes(id);
@@ -866,7 +866,7 @@ function cwSyncModelHint() {
   const bBtn = $('#cwBatchBtn');
   if (bBtn) {
     bBtn.disabled = api;
-    bBtn.title = api ? '「连写 3–5 章」需要能开可见窗口的 CLI 模型（claude/codex/gemini/qwen）' : '';
+    bBtn.title = api ? '「连写 3–5 章」需要能开可见窗口的 CLI 模型（claude/codex/gemini/qwen/qoder）' : '';
     bBtn.style.opacity = api ? '.45' : '';
   }
   const tip = $('#cwModelTip');
@@ -6421,6 +6421,11 @@ async function refreshAuthGuideStatus() {
     $('#authGuideInfo').textContent = `当前本机尚未安装 ${m.name || mId} CLI。`;
     $('#authInstallBox').classList.remove('hidden');
     $('#authInstallCmd').textContent = a.installCmd || `请先安装 ${mId} CLI`;
+    const noteEl = $('#authInstallNote');
+    if (noteEl) noteEl.textContent = a.note || '';
+    const runnable = /^(npm|curl|irm|winget|brew|pip3?|apt|dnf|pacman)\b/.test(String(a.installCmd || '').trim());
+    $('#authInstallBtn')?.classList.toggle('hidden', !runnable);
+    $('#authCopyCmdBtn')?.classList.toggle('hidden', !a.installCmd);
     $('#authStartBtn').classList.add('hidden');
   } else if (a.loggedIn) {
     $('#authGuideInfo').textContent = `✅ ${a.detail || '已登录'}（可直接开始写作，也可重新启动终端切换账号）`;
@@ -6482,12 +6487,20 @@ $('#authToSettingsBtn')?.addEventListener('click', async () => {
   await closeAuthGuide();
   showView('settings');
 });
+async function detachAuthSession() {
+  if (AUTH_GUIDE_STATE.timer) { clearInterval(AUTH_GUIDE_STATE.timer); AUTH_GUIDE_STATE.timer = null; }
+  const sid = AUTH_GUIDE_STATE.sessionId;
+  AUTH_GUIDE_STATE.sessionId = null;
+  if (sid) { try { await api('/api/auth/close', 'POST', { id: sid }); } catch {} }
+}
+
 $('#authStartBtn')?.addEventListener('click', async () => {
   const mId = AUTH_GUIDE_STATE.modelId;
   if (!mId) return;
   const btn = $('#authStartBtn');
   btn.disabled = true; $('#authGuideErr').textContent = '';
   try {
+    await detachAuthSession();
     const r = await api('/api/auth/start', 'POST', { model: mId });
     AUTH_GUIDE_STATE.sessionId = r.sessionId;
     $('#authTermWrap').classList.remove('hidden');
@@ -6513,6 +6526,48 @@ $('#authStartBtn')?.addEventListener('click', async () => {
           const cb = AUTH_GUIDE_STATE.onDone;
           await closeAuthGuide();
           if (cb) cb();
+        }
+      } catch {}
+    }, 1000);
+  } catch (e) {
+    $('#authGuideErr').textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#authCopyCmdBtn')?.addEventListener('click', async () => {
+  const txt = $('#authInstallCmd')?.textContent || '';
+  if (!txt) return;
+  try { await navigator.clipboard.writeText(txt); toast('安装命令已复制，可粘贴到本机终端执行'); }
+  catch { toast('复制失败，请手动选中命令复制'); }
+});
+$('#authInstallBtn')?.addEventListener('click', async () => {
+  const mId = AUTH_GUIDE_STATE.modelId;
+  if (!mId) return;
+  const btn = $('#authInstallBtn');
+  btn.disabled = true; $('#authGuideErr').textContent = '';
+  try {
+    await detachAuthSession();
+    const r = await api('/api/auth/install', 'POST', { model: mId });
+    AUTH_GUIDE_STATE.sessionId = r.sessionId;
+    $('#authTermWrap').classList.remove('hidden');
+    $('#authTermScreen').textContent = `正在内置终端执行安装命令：\n${r.installCmd || ''}\n\n安装完成后会自动检测到 CLI。\n`;
+    if (AUTH_GUIDE_STATE.timer) clearInterval(AUTH_GUIDE_STATE.timer);
+    AUTH_GUIDE_STATE.timer = setInterval(async () => {
+      const sid = AUTH_GUIDE_STATE.sessionId;
+      if (!sid) return;
+      try {
+        const p = await api('/api/auth/poll?id=' + encodeURIComponent(sid));
+        const scr = $('#authTermScreen');
+        if (p.screen && scr.textContent !== p.screen) {
+          scr.textContent = p.screen;
+          scr.scrollTop = scr.scrollHeight;
+        }
+        if (p.installed) {
+          if (AUTH_GUIDE_STATE.timer) { clearInterval(AUTH_GUIDE_STATE.timer); AUTH_GUIDE_STATE.timer = null; }
+          toast(`✅ ${mId} 安装完成，已检测到 CLI`);
+          await refreshAuthGuideStatus();
         }
       } catch {}
     }, 1000);

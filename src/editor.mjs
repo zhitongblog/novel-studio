@@ -80,7 +80,7 @@ export function reviewerCandidates(authorModel, cfg) {
   // 别对着某一刻的环境过拟合。顺序交给 orderByHealth 按实际战绩排。
   const rest = [];
   const pushRest = (id) => { if (id && avail.includes(id) && canRunHeadless(id) && !out.includes(id) && !rest.includes(id)) rest.push(id); };
-  for (const id of ['agy', 'codex', 'gemini', 'qwen', 'claude']) if (id !== authorModel) pushRest(id);
+  for (const id of ['agy', 'codex', 'gemini', 'qwen', 'qoder', 'claude']) if (id !== authorModel) pushRest(id);
   pushRest(authorModel);   // 同模型独立审兜底
   out.push(...orderByHealth(rest));
   return out.length ? out : [authorModel];

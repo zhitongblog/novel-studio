@@ -38,13 +38,12 @@ function spawnHeadlessOnce(model, prompt, { cwd, cfg, timeoutMs = 900000, onChun
   const m = getModel(model);
   if (!m) return Promise.reject(new Error('未知模型：' + model));
   const env = { ...process.env };
+  const proxyKeys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
   const px = proxyUrl();
-  if (netMode === 'proxy' && px) {
-    env.HTTP_PROXY = env.HTTPS_PROXY = env.ALL_PROXY = env.http_proxy = env.https_proxy = px;
-  } else if (netMode === 'direct') {
-    delete env.HTTP_PROXY; delete env.HTTPS_PROXY; delete env.ALL_PROXY;
-    delete env.http_proxy; delete env.https_proxy; delete env.all_proxy;
-  }
+  // 除了"明确用代理且有地址"，一律显式清掉代理变量——父进程可能带着遗留系统代理，
+  // 不删就是继续走它（qoder 撞死代理 ECONNREFUSED 的根因之一）。
+  if (netMode === 'proxy' && px) for (const k of proxyKeys) env[k] = px;
+  else for (const k of proxyKeys) delete env[k];
   return new Promise((resolve) => {
     let out = '', err = '', killed = false, done = false;
     const bin = resolveBin(model) || m.bin;
@@ -73,10 +72,14 @@ function spawnHeadlessOnce(model, prompt, { cwd, cfg, timeoutMs = 900000, onChun
 // 异步跑一次无头模型（不阻塞事件循环）。cwd = 书目录（模型据此读写本书文件）。
 async function runHeadless(model, prompt, { cwd, cfg, timeoutMs = 900000, onChunk }) {
   if (model === 'agy' && cwd) { try { trustAgyWorkspace(cwd); } catch {} }
-  const { first, second } = planNetMode(model, cfg, getNetMode);
+  // planNetMode 返回 { proxyOn, mayFlip }；以前这里解构成 first/second，两个都是 undefined，
+  // 等于 proxy 环境既不清也不设（父进程遗留代理原样继承）。
+  const plan = planNetMode(model, cfg, getNetMode);
+  const first = plan.proxyOn ? 'proxy' : 'direct';
+  const second = plan.mayFlip ? (plan.proxyOn ? 'direct' : 'proxy') : null;
   const r1 = await spawnHeadlessOnce(model, prompt, { cwd, cfg, timeoutMs, onChunk, netMode: first });
   if (r1.ok) { rememberNetMode(model, first); return r1; }
-  if (!r1.killed && looksNetworkFailure((r1.out || '') + '\n' + (r1.err || ''))) {
+  if (second && !r1.killed && looksNetworkFailure((r1.out || '') + '\n' + (r1.err || ''))) {
     const r2 = await spawnHeadlessOnce(model, prompt, { cwd, cfg, timeoutMs, onChunk, netMode: second });
     if (r2.ok) rememberNetMode(model, second);
     return r2;
